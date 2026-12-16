@@ -27,10 +27,10 @@ The WB32 DFU bootloader is in ROM, so a failed flash can always be retried. Conn
 1. Install the flasher: `brew install wb32-dfu-updater_cli`
 2. Put the keyboard in bootloader mode (see above). The LEDs stay off.
 3. Check it is detected: `wb32-dfu-updater_cli -l` should print `Found DFU`.
-4. Flash: `wb32-dfu-updater_cli -t -s 0x8000000 -D akko_mu02_iso_via.bin`
-5. Unplug and replug the keyboard.
+4. Flash: `wb32-dfu-updater_cli -D akko_mu02_iso_via.bin`
+5. Start the new firmware: `wb32-dfu-updater_cli -R`
 
-`-t` resets the keyboard into the new firmware when the write completes.
+Step 5 is required. The battery keeps the MCU powered, so unplugging USB does not leave the bootloader.
 
 ## VIA
 
