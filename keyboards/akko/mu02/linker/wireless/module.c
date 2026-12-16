@@ -72,6 +72,10 @@ static uint8_t md_rev_payload[MD_SEND_PKT_PAYLOAD_MAX] = {0};
 static uint8_t md_raw_payload[MD_RAW_SIZE]             = {0};
 
 static bool md_bat_valid = false;
+// Set when a key report never reached the module (queue full, or dropped after
+// MD_SEND_PKT_RETRY). A lost key-up leaves the key held on the host, which then
+// auto-repeats it, so wireless_task() re-sends the current state when this is set.
+static bool md_report_lost = false;
 
 static md_info_t md_info = {
     .bat       = 100,
@@ -268,6 +272,9 @@ static void md_send_pkt_task(void) {
         case smsg_state_retry: {
             if (++smsg_retry > MD_SEND_PKT_RETRY) {
                 smsg_retry = 0;
+                if ((md_pkt_payload[0] == MD_SND_CMD_SEND_KB) || (md_pkt_payload[0] == MD_SND_CMD_SEND_NKRO)) {
+                    md_report_lost = true;
+                }
                 smsg_pop();
             }
             smsg_set_state(smsg_state_free);
@@ -319,6 +326,13 @@ uint8_t *md_getp_indicator(void) {
     return &md_info.indicator;
 }
 
+bool md_take_report_lost(void) {
+
+    bool lost      = md_report_lost;
+    md_report_lost = false;
+    return lost;
+}
+
 bool md_bat_is_valid(void) {
 
     return md_bat_valid;
@@ -345,7 +359,9 @@ void md_send_kb(uint8_t *data) {
     sdata[0] = MD_SND_CMD_SEND_KB;
     memcpy(&sdata[1], data, sizeof(sdata) - 2);
     md_calc_check_sum(sdata, sizeof(sdata) - 1);
-    smsg_push(sdata, sizeof(sdata));
+    if (!smsg_push(sdata, sizeof(sdata))) {
+        md_report_lost = true;
+    }
 }
 
 void md_send_nkro(uint8_t *data) {
@@ -354,7 +370,9 @@ void md_send_nkro(uint8_t *data) {
     sdata[0] = MD_SND_CMD_SEND_NKRO;
     memcpy(&sdata[1], data, sizeof(sdata) - 2);
     md_calc_check_sum(sdata, sizeof(sdata) - 1);
-    smsg_push(sdata, sizeof(sdata));
+    if (!smsg_push(sdata, sizeof(sdata))) {
+        md_report_lost = true;
+    }
 }
 
 void md_send_consumer(uint8_t *data) {

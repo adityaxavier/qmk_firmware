@@ -4,6 +4,7 @@
 
 #include "quantum.h"
 #include "wireless.h"
+#include "smsg.h"
 
 #ifndef WLS_INQUIRY_BAT_TIME
 #    define WLS_INQUIRY_BAT_TIME 3000
@@ -249,6 +250,13 @@ void wireless_task(void) {
     lpwr_task();
     md_main_task();
     wireless_post_task();
+
+    /* A key report was lost on the way to the module: once the queue has drained,
+     * send the current key state again so the host releases any key it thinks is
+     * still held (otherwise it auto-repeats that key). */
+    if ((get_transport() == TRANSPORT_WLS) && !smsg_is_busy() && (*md_getp_state() == MD_STATE_CONNECTED) && md_take_report_lost()) {
+        send_keyboard_report();
+    }
 
     /* usb_remote_wakeup() should be invoked last so that we have chance
      * to switch to wireless after start-up when usb is not connected

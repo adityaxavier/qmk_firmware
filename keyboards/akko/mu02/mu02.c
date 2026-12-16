@@ -66,7 +66,6 @@ uint32_t bat_indicator_cnt   = true;
 static uint32_t ee_clr_timer = 0;
 static uint32_t rec_time;
 bool test_white_light_flag = false;
-HSV start_hsv;
 bool no_record_fg;
 bool lower_sleep = false;
 uint8_t buff[]   = {14, 8, 2, 1, 1, 1, 1, 1, 1, 1, 0};
@@ -183,8 +182,6 @@ void keyboard_post_init_kb(void) {
     keyboard_post_init_user();
 
     rgbrec_init(confinfo.record_channel);
-
-    start_hsv = rgb_matrix_get_hsv();
 }
 
 #ifdef WIRELESS_ENABLE
@@ -699,12 +696,10 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
                         rgb_matrix_mode(RGB_MATRIX_DEFAULT_MODE);
                     eeconfig_confinfo_update(confinfo.raw);
                     dprintf("confinfo.record_last_mode = %d\r\n", confinfo.record_last_mode);
-                    start_hsv = rgb_matrix_get_hsv();
                     return false;
                 }
                 record_rgbmatrix_increase(&(confinfo.record_last_mode));
                 eeconfig_confinfo_update(confinfo.raw);
-                start_hsv = rgb_matrix_get_hsv();
             }
 
             return false;
@@ -914,7 +909,6 @@ static void mu02_housekeeping(void) { // loop
     uint8_t hs_now_mode;
     static uint32_t hs_current_time;
     static uint8_t hs_last_mode = 0xFF;
-    static bool val_value = false;
 
     charging_state = gpio_read_pin(HS_BAT_CABLE_PIN);
 
@@ -943,20 +937,11 @@ static void mu02_housekeeping(void) { // loop
         }
     }
 
-    if (charging_state) {
-        gpio_write_pin(HS_LED_BOOSTING_PIN, 0);
-        if (!val_value) {
-            rgb_matrix_sethsv_noeeprom(start_hsv.h, start_hsv.s, 150);
-        }
-        val_value = true;
-
-    } else {
-        gpio_write_pin(HS_LED_BOOSTING_PIN, 1);
-        if (val_value) {
-            rgb_matrix_sethsv(start_hsv.h, start_hsv.s, start_hsv.v);
-        }
-        val_value = false;
-    }
+    /* The vendor code also forced the lights to full brightness while the cable was in and,
+     * when it was pulled, wrote back the colour/brightness captured at boot to EEPROM. Any
+     * lighting change made while plugged in (from the app or Fn keys) was lost on unplug.
+     * Leave the user's lighting alone and only drive the LED boost pin. */
+    gpio_write_pin(HS_LED_BOOSTING_PIN, charging_state ? 0 : 1);
 
     if (timer_elapsed32(hs_ct_time) > 3000 && hs_ct_time) {
         confinfo.ctrl_app_flag = !confinfo.ctrl_app_flag;
@@ -991,9 +976,31 @@ static void mu02_housekeeping(void) { // loop
     }
 }
 
+#ifdef WIRELESS_ENABLE
+/* In USB mode with the cable pulled, the USB stack suspends the board after 3s and the
+ * lights go off (suspend_power_down). Switching to BT/2.4G with Fn keys or plugging back
+ * in never ran suspend_wakeup_init(), so the lights stayed dark (and Fn+L could not turn
+ * them on) until something else happened to resume them. Resume as soon as we have a
+ * live link again. */
+static void mu02_resume_lights(void) {
+    if (!rgb_matrix_get_suspend_state()) {
+        return;
+    }
+    if (get_transport() == TRANSPORT_USB) {
+        if (USB_DRIVER.state != USB_ACTIVE) {
+            return;
+        }
+    } else if (lpwr_get_state() != LPWR_NORMAL) {
+        return;
+    }
+    suspend_wakeup_init();
+}
+#endif
+
 void housekeeping_task_kb(void) {
 #ifdef WIRELESS_ENABLE
     wireless_task();
+    mu02_resume_lights();
 #endif
     mu02_housekeeping();
     housekeeping_task_user();

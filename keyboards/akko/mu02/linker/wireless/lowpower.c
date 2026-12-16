@@ -29,6 +29,9 @@ static lpwr_wakeupcd_t lpwr_wakeupcd = LPWR_WAKEUP_NONE;
 static bool manual_timeout           = false;
 
 static bool rgb_enable_bak = false;
+// Input activity time when the board started going to sleep. If a key is pressed after
+// that (e.g. while the MCU is briefly awake handling module UART traffic), wake fully.
+static uint32_t sleep_activity_time = 0;
 
 void last_matrix_activity_trigger(void);
 
@@ -269,6 +272,9 @@ void lpwr_wakeup_cb(void) {
 #endif
     }
 
+    // Don't fall straight back asleep on a sleep request made before this wake-up.
+    manual_timeout = false;
+
     suspend_wakeup_init();
     lpwr_wakeup_hook();
 
@@ -282,10 +288,16 @@ void lpwr_task(void) {
         case LPWR_NORMAL: {
             if (lpwr_is_allow_timeout()) {
                 lpwr_update_timestamp();
+                sleep_activity_time = last_input_activity_time();
                 lpwr_set_state(LPWR_PRESLEEP);
             }
         } break;
         case LPWR_PRESLEEP: {
+            if (last_input_activity_time() != sleep_activity_time) {
+                // A key was pressed before the lights went off: cancel the sleep.
+                lpwr_set_state(LPWR_NORMAL);
+                break;
+            }
             if (lpwr_is_allow_presleep()) {
                 lpwr_presleep_cb();
                 lpwr_update_timestamp();
@@ -293,6 +305,14 @@ void lpwr_task(void) {
             }
         } break;
         case LPWR_STOP: {
+            /* After a UART wake-up the MCU stays in LPWR_STOP while it handles the module's
+             * message, and keys typed in that window were sent but the lights were never
+             * restored (keyboard works, LEDs dark, Fn+L does nothing). Any input means wake. */
+            if (last_input_activity_time() != sleep_activity_time) {
+                lpwr_update_timestamp();
+                lpwr_set_state(LPWR_WAKEUP);
+                break;
+            }
             if (lpwr_is_allow_stop()) {
                 lpwr_update_timestamp();
                 lpwr_stop_cb();
