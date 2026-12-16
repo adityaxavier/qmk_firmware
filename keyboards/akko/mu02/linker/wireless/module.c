@@ -15,7 +15,9 @@
 #endif
 
 #ifndef MD_SEND_PKT_RETRY
-#    define MD_SEND_PKT_RETRY 40
+// ~2s at 10ms per try: long enough for the module to finish booting and ACK the
+// first commands, short enough that one lost packet can't stall the queue forever.
+#    define MD_SEND_PKT_RETRY 200
 #endif
 
 #ifndef MD_SEND_PKT_PAYLOAD_MAX

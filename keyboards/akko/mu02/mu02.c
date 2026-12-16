@@ -1084,9 +1084,17 @@ void wireless_devs_change_kb(uint8_t old_devs, uint8_t new_devs, bool reset) {
     }
 }
 
+static bool mu02_link_up(void) {
+    // In USB mode the link is the USB connection itself, whatever the radio module reports.
+    if (wireless_get_current_devs() == DEVS_USB) {
+        return USB_DRIVER.state == USB_ACTIVE;
+    }
+    return *md_getp_state() == MD_STATE_CONNECTED;
+}
+
 bool rgb_matrix_wls_indicator_cb(void) {
 
-    if (*md_getp_state() != MD_STATE_CONNECTED) {
+    if (!mu02_link_up()) {
         wireless_devs_change_kb(wireless_get_current_devs(), wireless_get_current_devs(), wls_rgb_indicator_reset);
         return true;
     }
