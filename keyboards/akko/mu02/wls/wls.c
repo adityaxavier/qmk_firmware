@@ -92,7 +92,10 @@ bool hs_rgb_blink_hook() {
                 extern void wireless_devs_change_kb(uint8_t old_devs, uint8_t new_devs, bool reset);
                 wireless_devs_change_kb(wireless_get_current_devs(), wireless_get_current_devs(), false);
             } else {
-                if (timer_elapsed32(hs_rgb_blink_get_timer()) >= HS_LBACK_TIMEOUT) {
+                /* Stop advertising and sleep only if nobody has touched the keyboard for
+                 * HS_LBACK_TIMEOUT. The vendor code did it 30s after the link dropped even
+                 * while typing, which turned the lights off seconds after unplugging USB. */
+                if ((timer_elapsed32(hs_rgb_blink_get_timer()) >= HS_LBACK_TIMEOUT) && (last_input_activity_elapsed() >= HS_LBACK_TIMEOUT)) {
                     hs_rgb_blink_set_timer(timer_read32());
                     md_send_devctrl(MD_SND_CMD_DEVCTRL_USB);
                     wait_ms(200);
@@ -101,13 +104,10 @@ bool hs_rgb_blink_hook() {
             }
             break;
         case MD_STATE_CONNECTED:
+            /* The vendor code forced sleep 1 minute after connecting, even while typing, and
+             * ignored the sleep timeout setting. Idle sleep is handled by lpwr_task() now. */
             if (hs_rgb_blink_get_timer() == 0x00) {
                 hs_rgb_blink_set_timer(timer_read32());
-            } else {
-                if (timer_elapsed32(hs_rgb_blink_get_timer()) >= HS_SLEEP_TIMEOUT) {
-                    hs_rgb_blink_set_timer(timer_read32());
-                    lpwr_set_timeout_manual(true);
-                }
             }
             break;
         default:
