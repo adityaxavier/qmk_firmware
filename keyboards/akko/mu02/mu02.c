@@ -21,6 +21,7 @@ typedef union {
         uint8_t last_btdevs : 3;
         uint8_t dir_flag : 1;
         uint8_t ctrl_app_flag : 1;
+        uint8_t sleep_idx : 3; // index into mu02_sleep_minutes, 0 = firmware default
     };
 } confinfo_t;
 confinfo_t confinfo;
@@ -70,6 +71,24 @@ bool no_record_fg;
 bool lower_sleep = false;
 uint8_t buff[]   = {14, 8, 2, 1, 1, 1, 1, 1, 1, 1, 0};
 
+/* Idle minutes before the board sleeps on battery. Index 0 keeps the firmware default
+ * (LPWR_TIMEOUT), 0xFF means never sleep on a timer. Exposed via VIA as "Sleep timeout". */
+static const uint8_t mu02_sleep_minutes[8] = {0, 1, 3, 5, 15, 30, 60, 0xFF};
+
+static void mu02_apply_sleep_timeout(void) {
+#ifdef WIRELESS_ENABLE
+    uint8_t minutes = mu02_sleep_minutes[confinfo.sleep_idx & 0x07];
+
+    if (minutes == 0) {
+        lpwr_set_timeout_value(LPWR_TIMEOUT);
+    } else if (minutes == 0xFF) {
+        lpwr_set_timeout_value(0);
+    } else {
+        lpwr_set_timeout_value((uint32_t)minutes * 60 * 1000);
+    }
+#endif
+}
+
 void eeconfig_confinfo_update(uint32_t raw) {
 
     eeconfig_update_kb(raw);
@@ -88,6 +107,7 @@ void eeconfig_confinfo_default(void) {
     confinfo.last_btdevs      = 1;
     confinfo.dir_flag         = 0;
     confinfo.ctrl_app_flag    = 0;
+    confinfo.sleep_idx        = 0;
     // #ifdef WIRELESS_ENABLE
     //     confinfo.devs = DEVS_USB;
     // #endif
@@ -115,6 +135,7 @@ void keyboard_post_init_kb(void) {
 #endif
 
     eeconfig_confinfo_init();
+    mu02_apply_sleep_timeout();
 
 #ifdef LED_POWER_EN_PIN
     gpio_set_pin_output(LED_POWER_EN_PIN);
@@ -345,7 +366,7 @@ bool process_record_wls(uint16_t keycode, keyrecord_t *record) {
 }
 #endif
 
-bool process_record_user(uint16_t keycode, keyrecord_t *record) {
+static bool process_record_rgbrec(uint16_t keycode, keyrecord_t *record) {
 
     if (test_white_light_flag && record->event.pressed) {
         test_white_light_flag = false;
@@ -393,6 +414,7 @@ bool process_record_user(uint16_t keycode, keyrecord_t *record) {
     return true;
 }
 
+#ifdef RGBLIGHT_ENABLE
 void im_rgblight_increase(void) {
     HSV rgb;
     uint8_t moude;
@@ -469,9 +491,15 @@ void im_rgblight_increase(void) {
     }
 }
 
+#endif
+
 uint32_t hs_ct_time;
 RGB rgb_test_open;
 bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
+
+    if (process_record_rgbrec(keycode, record) != true) {
+        return false;
+    }
 
     if (process_record_user(keycode, record) != true) {
         return false;
@@ -504,9 +532,11 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
 
                 return false;
             }
+#ifdef RGBLIGHT_ENABLE
             if (record->event.pressed) {
                 im_rgblight_increase();
             }
+#endif
 
             return false;
         } break;
@@ -880,9 +910,10 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
 }
 
 bool system_usb = true;
-void housekeeping_task_user(void) { // loop
+static void mu02_housekeeping(void) { // loop
     uint8_t hs_now_mode;
     static uint32_t hs_current_time;
+    static uint8_t hs_last_mode = 0xFF;
     static bool val_value = false;
 
     charging_state = gpio_read_pin(HS_BAT_CABLE_PIN);
@@ -897,11 +928,19 @@ void housekeeping_task_user(void) { // loop
         hs_now_mode = MD_SND_CMD_DEVCTRL_CHARGING_STOP;
     }
 
-    if (!hs_current_time || timer_elapsed32(hs_current_time) > 1000) {
-
-        hs_current_time = timer_read32();
-        md_send_devctrl(hs_now_mode);
-        md_send_devctrl(MD_SND_CMD_DEVCTRL_INQVOL);
+    /* The vendor code pushed two module commands every second, even while asleep. Each one
+     * is answered over UART, which woke the MCU from STOP again and kept the radio busy.
+     * Only talk to the module while awake: charge state on change (and every 5s as a
+     * refresh), battery level every 5s in USB mode (wireless_task() polls it otherwise). */
+    if (lpwr_get_state() == LPWR_NORMAL) {
+        if ((hs_now_mode != hs_last_mode) || !hs_current_time || timer_elapsed32(hs_current_time) > 5000) {
+            hs_current_time = timer_read32();
+            hs_last_mode    = hs_now_mode;
+            md_send_devctrl(hs_now_mode);
+            if (get_transport() == TRANSPORT_USB) {
+                md_send_devctrl(MD_SND_CMD_DEVCTRL_INQVOL);
+            }
+        }
     }
 
     if (charging_state) {
@@ -950,6 +989,14 @@ void housekeeping_task_user(void) { // loop
         }
         system_usb = false;
     }
+}
+
+void housekeeping_task_kb(void) {
+#ifdef WIRELESS_ENABLE
+    wireless_task();
+#endif
+    mu02_housekeeping();
+    housekeeping_task_user();
 }
 
 #ifdef RGB_MATRIX_ENABLE
@@ -1130,7 +1177,9 @@ void bat_indicators(void) {
 
         rgb_matrix_hs_bat_set(HS_MATRIX_BLINK_INDEX_BAT, (RGB){0xFF, 0x00, 0x00}, 250, 1);
 
-        if (*md_getp_bat() <= BATTERY_CAPACITY_STOP) {
+        /* Only shut down for an empty battery when the module has actually reported a level
+         * and we are running wirelessly on battery. */
+        if (md_bat_is_valid() && (*md_getp_bat() <= BATTERY_CAPACITY_STOP) && (wireless_get_current_devs() != DEVS_USB)) {
             if (!battery_process_time) {
                 battery_process_time = timer_read32();
             }
@@ -1140,6 +1189,8 @@ void bat_indicators(void) {
                 lower_sleep          = true;
                 lpwr_set_timeout_manual(true);
             }
+        } else {
+            battery_process_time = 0;
         }
     } else {
         rgb_matrix_set_color(HS_MATRIX_BLINK_INDEX_BAT, 0x00, 0x00, 0x00);
@@ -1244,18 +1295,16 @@ void rgb_matrix_hs_indicator(void) {
 
 bool rgb_matrix_indicators_advanced_kb(uint8_t led_min, uint8_t led_max) {
 
+    if (!rgb_matrix_indicators_advanced_user(led_min, led_max)) {
+        return false;
+    }
+
     if (test_white_light_flag) {
         RGB rgb_test_open = hsv_to_rgb((HSV){.h = 0, .s = 0, .v = RGB_MATRIX_VAL_STEP * 5});
         rgb_matrix_set_color_all(rgb_test_open.r, rgb_test_open.g, rgb_test_open.b);
 
         return false;
     }
-#ifdef RGBLIGHT_ENABLE
-    if (rgb_matrix_indicators_advanced_user(led_min, led_max) != true) {
-
-        return false;
-    }
-#endif
 
     if (ee_clr_timer && timer_elapsed32(ee_clr_timer) > 3000) {
         hs_reset_settings();
@@ -1345,3 +1394,79 @@ void lpwr_wakeup_hook(void) {
     gpio_write_pin_high(HS_LED_BOOSTING_PIN);
      gpio_write_pin_high(A9);
 }
+
+#ifdef VIA_ENABLE
+#    include "via.h"
+
+/* VIA custom channel 0 ("MU02"):
+ *   value 1: sleep timeout index (r/w, 0-7, see mu02_sleep_minutes)
+ *   value 2: battery percent (r)
+ *   value 3: charge state (r, 0 = on battery, 1 = charging, 2 = full)
+ *   value 4: connection (r, 0 = USB, 1-3 = Bluetooth 1-3, 6 = 2.4G)
+ *   value 5: wireless link state (r, module state, 2 = connected)
+ *   value 6: battery reading valid (r, 1 once the module has reported a level) */
+enum mu02_via_value_id {
+    id_mu02_sleep_timeout = 1,
+    id_mu02_battery       = 2,
+    id_mu02_charge_state  = 3,
+    id_mu02_connection    = 4,
+    id_mu02_link_state    = 5,
+    id_mu02_battery_valid = 6,
+};
+
+void via_custom_value_command_kb(uint8_t *data, uint8_t length) {
+    uint8_t *command_id = &(data[0]);
+    uint8_t *channel_id = &(data[1]);
+    uint8_t *value_id   = &(data[2]);
+    uint8_t *value_data = &(data[3]);
+
+    if (*channel_id != id_custom_channel) {
+        *command_id = id_unhandled;
+        return;
+    }
+
+    switch (*command_id) {
+        case id_custom_set_value: {
+            if (*value_id == id_mu02_sleep_timeout) {
+                confinfo.sleep_idx = value_data[0] & 0x07;
+                mu02_apply_sleep_timeout();
+            } else {
+                *command_id = id_unhandled;
+            }
+        } break;
+        case id_custom_get_value: {
+            switch (*value_id) {
+                case id_mu02_sleep_timeout:
+                    value_data[0] = confinfo.sleep_idx;
+                    break;
+#    ifdef WIRELESS_ENABLE
+                case id_mu02_battery:
+                    value_data[0] = *md_getp_bat();
+                    break;
+                case id_mu02_charge_state:
+                    value_data[0] = charging_state ? (bat_full_flag ? 2 : 1) : 0;
+                    break;
+                case id_mu02_connection:
+                    value_data[0] = wireless_get_current_devs();
+                    break;
+                case id_mu02_link_state:
+                    value_data[0] = *md_getp_state();
+                    break;
+                case id_mu02_battery_valid:
+                    value_data[0] = md_bat_is_valid() ? 1 : 0;
+                    break;
+#    endif
+                default:
+                    *command_id = id_unhandled;
+                    break;
+            }
+        } break;
+        case id_custom_save: {
+            eeconfig_confinfo_update(confinfo.raw);
+        } break;
+        default:
+            *command_id = id_unhandled;
+            break;
+    }
+}
+#endif

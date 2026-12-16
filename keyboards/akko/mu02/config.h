@@ -63,6 +63,11 @@
 
 /* Encoder */
 #define ENCODER_MAP_KEY_DELAY               1
+#define ENCODER_WAKE_PIN                    B6 // turning the knob wakes the board from sleep
+
+/* Sleep (wireless only). Default idle time before the board sleeps, used until the user
+ * picks another value with the VIA "Sleep timeout" setting. The vendor default was 5 min. */
+#define LPWR_TIMEOUT                        (10 * 60 * 1000)
 
 /* SPI */
 #define SPI_DRIVER                          SPIDQ

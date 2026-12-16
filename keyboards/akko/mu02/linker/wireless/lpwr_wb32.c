@@ -159,11 +159,9 @@ void wb32_stop_mode(void) {
 #if 1
     EXTI->PR = 0x7FFFF;
     for (uint8_t i = 0; i < 8; i++) {
-        for (uint8_t j = 0; j < 32; j++) {
-            if (NVIC->ISPR[i] & (0x01UL < j)) {
-                NVIC->ICPR[i] = (0x01UL < j);
-            }
-        }
+        // Clear every pending IRQ. The vendor code used '<' instead of '<<' here, so pending
+        // interrupts were never cleared and the MCU could fail to enter (or stay in) STOP.
+        NVIC->ICPR[i] = NVIC->ISPR[i];
     }
     SCB->ICSR |= SCB_ICSR_PENDSTCLR_Msk; // Clear Systick IRQ Pending
 #endif

@@ -69,6 +69,8 @@ static uint8_t md_pkt_payload[MD_SEND_PKT_PAYLOAD_MAX] = {0};
 static uint8_t md_rev_payload[MD_SEND_PKT_PAYLOAD_MAX] = {0};
 static uint8_t md_raw_payload[MD_RAW_SIZE]             = {0};
 
+static bool md_bat_valid = false;
+
 static md_info_t md_info = {
     .bat       = 100,
     .indicator = 0,
@@ -161,12 +163,23 @@ static void md_receive_msg_task(void) {
 
                 // raw data
                 if ((md_rev_payload[0] == MD_REV_CMD_RAW) && (md_rev_payload[1] == MD_REV_CMD_RAW_OUT)) {
+                    // A corrupted length byte used to overrun md_rev_payload and trash RAM,
+                    // which could hang the keyboard until the battery was disconnected.
+                    if (((uint32_t)data + 4) > sizeof(md_rev_payload)) {
+                        data_count = 0;
+                        continue;
+                    }
                     md_rev_payload[data_count++] = data;
                     data_remain                  = data + 1;
                     continue;
                 }
             }
+            // fall through
             default: {
+                if (data_count >= sizeof(md_rev_payload)) {
+                    data_count = 0;
+                    continue;
+                }
                 md_rev_payload[data_count++] = data;
                 data_remain--;
 
@@ -218,7 +231,10 @@ static void md_receive_msg_task(void) {
                     }
                 } break;
                 case MD_REV_CMD_BATVOL: {
-                    md_info.bat = md_rev_payload[1];
+                    if (md_rev_payload[1] <= 100) {
+                        md_info.bat = md_rev_payload[1];
+                        md_bat_valid = true;
+                    }
                 } break;
                 case MD_REV_CMD_MD_FW_VERSION: {
                     md_info.version = md_rev_payload[1];
@@ -241,7 +257,9 @@ static void md_send_pkt_task(void) {
     switch (smsg_get_state()) {
         case smsg_state_busy: {
             if (sync_timer_elapsed32(smsg_timer) > (MD_SNED_PKT_TIMEOUT)) {
-                smsg_retry = 0;
+                // Note: the vendor code reset smsg_retry here, so the retry limit was never
+                // reached and one packet the module never ACKed blocked the queue forever
+                // (keyboard stops typing until power-cycled).
                 smsg_set_state(smsg_state_retry);
             }
         } break;
@@ -253,9 +271,10 @@ static void md_send_pkt_task(void) {
             smsg_set_state(smsg_state_free);
         } break;
         case smsg_state_replied: {
+            smsg_retry = 0;
             smsg_pop();
             smsg_set_state(smsg_state_free);
-        } // break;
+        } // fall through
         case smsg_state_free: {
             uint32_t size = smsg_peek(md_pkt_payload);
             if (size) {
@@ -296,6 +315,11 @@ uint8_t *md_getp_bat(void) {
 uint8_t *md_getp_indicator(void) {
 
     return &md_info.indicator;
+}
+
+bool md_bat_is_valid(void) {
+
+    return md_bat_valid;
 }
 
 uint8_t md_get_version(void) {

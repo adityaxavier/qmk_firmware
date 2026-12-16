@@ -1,6 +1,5 @@
 #include "wls.h"
 
-static ioline_t col_pins[MATRIX_COLS] = MATRIX_COL_PINS;
 
 bool hs_modeio_detection(bool update, uint8_t *mode, uint8_t lsat_btdev) {
     static uint32_t scan_timer = 0x00;
@@ -100,6 +99,7 @@ bool hs_rgb_blink_hook() {
                     lpwr_set_timeout_manual(true);
                 }
             }
+            break;
         case MD_STATE_CONNECTED:
             if (hs_rgb_blink_get_timer() == 0x00) {
                 hs_rgb_blink_set_timer(timer_read32());
@@ -109,6 +109,7 @@ bool hs_rgb_blink_hook() {
                     lpwr_set_timeout_manual(true);
                 }
             }
+            break;
         default:
             break;
     }
@@ -129,16 +130,15 @@ void lpwr_exti_init_hook(void) {
     palEnableLineEvent(HS_2G4_DEF_PIN, PAL_EVENT_MODE_BOTH_EDGES);
 #endif
 
-    if (lower_sleep) {
-#if DIODE_DIRECTION == ROW2COL
-        for (uint8_t i = 0; i < ARRAY_SIZE(col_pins); i++) {
-            if (col_pins[i] != NO_PIN) {
-                gpio_set_pin_output(col_pins[i]);
-                gpio_write_pin_high(col_pins[i]);
-            }
-        }
+    /* The vendor code drove every column high during the "battery empty" sleep, so no key
+     * could wake the board and only plugging in USB (or pulling the battery) brought it back.
+     * Keys stay armed now; if the battery really is empty it will simply go back to sleep. */
+
+#ifdef ENCODER_WAKE_PIN
+    gpio_set_pin_input_high(ENCODER_WAKE_PIN);
+    waitInputPinDelay();
+    palEnableLineEvent(ENCODER_WAKE_PIN, PAL_EVENT_MODE_BOTH_EDGES);
 #endif
-    }
     gpio_set_pin_input(HS_BAT_CABLE_PIN);
     waitInputPinDelay();
     palEnableLineEvent(HS_BAT_CABLE_PIN, PAL_EVENT_MODE_RISING_EDGE);
@@ -183,7 +183,8 @@ void lpwr_stop_hook_post(void) {
     if (lower_sleep) {
         switch (lpwr_get_sleep_wakeupcd()) {
             case LPWR_WAKEUP_USB:
-            case LPWR_WAKEUP_CABLE: {
+            case LPWR_WAKEUP_CABLE:
+            case LPWR_WAKEUP_MATRIX: {
                 lower_sleep = false;
                 lpwr_set_state(LPWR_WAKEUP);
             } break;

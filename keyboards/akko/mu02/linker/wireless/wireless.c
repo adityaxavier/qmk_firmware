@@ -9,7 +9,27 @@
 #    define WLS_INQUIRY_BAT_TIME 3000
 #endif
 
+#ifndef WLS_RECONNECT_INTERVAL
+#    define WLS_RECONNECT_INTERVAL 2000
+#endif
+
 static uint8_t wls_devs = DEVS_USB;
+
+/* Called when a report cannot be sent because the link is down.
+ * The vendor code re-sent the "switch to device" command on every single
+ * report, so mashing keys after a wake kept restarting the module's
+ * reconnect and made waking up very slow. Only nudge it every 2s. */
+static void wireless_request_reconnect(void) {
+    static uint32_t last_request = 0;
+
+    if (last_request && sync_timer_elapsed32(last_request) < WLS_RECONNECT_INTERVAL) {
+        return;
+    }
+    last_request = sync_timer_read32();
+    if (!last_request) last_request = 1;
+
+    wireless_devs_change(wls_devs, wls_devs, false);
+}
 
 void last_matrix_activity_trigger(void);
 
@@ -51,7 +71,7 @@ void wireless_send_keyboard(report_keyboard_t *report) {
     uint8_t wls_report_kb[MD_SND_CMD_KB_LEN] = {0};
 
     if (*md_getp_state() != MD_STATE_CONNECTED) {
-        wireless_devs_change(wls_devs, wls_devs, false);
+        wireless_request_reconnect();
         return;
     }
 
@@ -66,7 +86,7 @@ void wireless_send_nkro(report_nkro_t *report) {
     uint8_t wls_report_nkro[MD_SND_CMD_NKRO_LEN]  = {0};
 
     if (*md_getp_state() != MD_STATE_CONNECTED) {
-        wireless_devs_change(wls_devs, wls_devs, false);
+        wireless_request_reconnect();
         return;
     }
 
@@ -147,7 +167,7 @@ void wireless_send_mouse(report_mouse_t *report) {
     wls_report_mouse_t wls_report_mouse = {0};
 
     if (*md_getp_state() != MD_STATE_CONNECTED) {
-        wireless_devs_change(wls_devs, wls_devs, false);
+        wireless_request_reconnect();
         return;
     }
 
@@ -166,7 +186,7 @@ void wireless_send_extra(report_extra_t *report) {
     uint16_t usage = 0;
 
     if (*md_getp_state() != MD_STATE_CONNECTED) {
-        wireless_devs_change(wls_devs, wls_devs, false);
+        wireless_request_reconnect();
         return;
     }
 
@@ -244,9 +264,4 @@ void wireless_task(void) {
             }
         }
     }
-}
-
-void housekeeping_task_kb(void) {
-
-    wireless_task();
 }

@@ -3,12 +3,6 @@
     "keyboard_name": "MU02",
     "maintainer": "yangzheng20003",
     "bootloader": "wb32-dfu",
-    "bootmagic": {
-        "matrix": [
-            0,
-            0
-        ]
-    },
     "debounce": 1,
     "diode_direction": "ROW2COL",
     "dynamic_keymap": {
@@ -30,8 +24,6 @@
         ]
     },
     "features": {
-        "command": false,
-        "console": false,
         "deferred_exec": true,
         "encoder": true,
         "extrakey": true,
@@ -159,7 +151,6 @@
             "typing_heatmap": true
         },
         "default": {
-            "animation": "cycle_left_right",
             "speed": 255,
             "val": 148
         },
