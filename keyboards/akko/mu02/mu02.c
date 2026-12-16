@@ -976,9 +976,31 @@ static void mu02_housekeeping(void) { // loop
     }
 }
 
+#ifdef WIRELESS_ENABLE
+/* In USB mode with the cable pulled, the USB stack suspends the board after 3s and the
+ * lights go off (suspend_power_down). Switching to BT/2.4G with Fn keys or plugging back
+ * in never ran suspend_wakeup_init(), so the lights stayed dark (and Fn+L could not turn
+ * them on) until something else happened to resume them. Resume as soon as we have a
+ * live link again. */
+static void mu02_resume_lights(void) {
+    if (!rgb_matrix_get_suspend_state()) {
+        return;
+    }
+    if (get_transport() == TRANSPORT_USB) {
+        if (USB_DRIVER.state != USB_ACTIVE) {
+            return;
+        }
+    } else if (lpwr_get_state() != LPWR_NORMAL) {
+        return;
+    }
+    suspend_wakeup_init();
+}
+#endif
+
 void housekeeping_task_kb(void) {
 #ifdef WIRELESS_ENABLE
     wireless_task();
+    mu02_resume_lights();
 #endif
     mu02_housekeeping();
     housekeeping_task_user();
