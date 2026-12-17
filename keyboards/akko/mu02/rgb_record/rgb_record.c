@@ -54,23 +54,37 @@ static rgbrec_info_t rgbrec_info = {
 static uint8_t rgbrec_buffer[MATRIX_ROWS * MATRIX_COLS * 2];
 extern const uint16_t PROGMEM rgbrec_default_effects[RGBREC_CHANNEL_NUM][MATRIX_ROWS][MATRIX_COLS];
 
-static bool find_matrix_row_col(uint8_t index, uint8_t *row, uint8_t *col) {
-    uint8_t i, j;
+/* LED index -> matrix position. The vendor code searched the whole matrix for every LED on
+ * every frame (~7500 comparisons per frame), which slowed the main loop and key scanning
+ * while the recorded-colour effect was running. Build the table once instead. */
+static uint8_t led_pos[RGB_MATRIX_LED_COUNT];
+static bool led_pos_ready = false;
 
-    for (i = 0; i < MATRIX_ROWS; i++) {
-        for (j = 0; j < MATRIX_COLS; j++) {
-            if (g_led_config.matrix_co[i][j] != NO_LED) {
-                if (g_led_config.matrix_co[i][j] == index) {
-                    *row = i;
-                    *col = j;
-
-                    return true;
-                }
+static void build_led_pos(void) {
+    memset(led_pos, 0xFF, sizeof(led_pos));
+    for (uint8_t i = 0; i < MATRIX_ROWS; i++) {
+        for (uint8_t j = 0; j < MATRIX_COLS; j++) {
+            uint8_t led = g_led_config.matrix_co[i][j];
+            if (led != NO_LED && led < RGB_MATRIX_LED_COUNT && led_pos[led] == 0xFF) {
+                led_pos[led] = (i << 4) | j;
             }
         }
     }
+    led_pos_ready = true;
+}
 
-    return false;
+static bool find_matrix_row_col(uint8_t index, uint8_t *row, uint8_t *col) {
+
+    if (!led_pos_ready) {
+        build_led_pos();
+    }
+    if (index >= RGB_MATRIX_LED_COUNT || led_pos[index] == 0xFF) {
+        return false;
+    }
+    *row = led_pos[index] >> 4;
+    *col = led_pos[index] & 0x0F;
+
+    return true;
 }
 
 static inline RGB hs_to_rgb(uint8_t h, uint8_t s) {
@@ -188,8 +202,8 @@ void rgbrec_set_close_all(uint8_t h, uint8_t s, uint8_t v) {
     } else {
         for (uint8_t row = 0; row < MATRIX_ROWS; row++) {
             for (uint8_t col = 0; col < MATRIX_COLS; col++) {
-                rgbrec_buffer[row * MATRIX_COLS * col * 2]       = s;
-                rgbrec_buffer[(row * MATRIX_COLS * col * 2) + 1] = v;
+                // Vendor indexed row * COLS * col and stored s/v instead of h/s.
+                p_rgbrec_effects[row][col] = (uint16_t)(((uint16_t)h << 8) | s);
             }
         }
     }

@@ -92,11 +92,17 @@ void mcu_stop_mode(void) __attribute__((weak));
 void mcu_stop_mode(void) {}
 
 void lpwr_enter_stop(void) {
+    /* Keep interrupts masked from arming the wake-up lines until WFI. The vendor code
+     * unmasked them in between: a key, cable or module UART edge in that window ran the
+     * wake-up ISR, which disables every wake-up interrupt (irqDeinit), and the MCU then
+     * entered STOP with nothing able to wake it. The keyboard was dead (BLE link still up,
+     * USB ignored) until the battery was disconnected. With PRIMASK set, an edge that
+     * arrives now stays pending and makes WFI return at once instead. */
+    chSysDisable();
     chSysLock();
     lpwr_exti_init();
     chSysUnlock();
 
-    chSysDisable();
     mcu_stop_mode();
     lpwr_clock_enable();
     matrix_init_pins();

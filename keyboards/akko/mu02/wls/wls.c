@@ -166,7 +166,12 @@ void palcallback_cb(uint8_t line) {
     }
 }
 
+extern void mu02_hang_guard_start(void);
+extern void mu02_hang_guard_stop(void);
+
 void lpwr_stop_hook_pre(void) {
+
+    mu02_hang_guard_stop();
 
     gpio_write_pin_low(LED_POWER_EN_PIN);
     gpio_write_pin_low(A9);
@@ -180,6 +185,8 @@ void lpwr_stop_hook_pre(void) {
 }
 
 void lpwr_stop_hook_post(void) {
+
+    mu02_hang_guard_start();
     if (lower_sleep) {
         switch (lpwr_get_sleep_wakeupcd()) {
             case LPWR_WAKEUP_USB:

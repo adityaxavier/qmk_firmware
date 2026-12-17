@@ -48,6 +48,7 @@ hs_rgb_indicator_t hs_rgb_indicators[HS_RGB_INDICATOR_COUNT];
 hs_rgb_indicator_t hs_rgb_bat[HS_RGB_BAT_COUNT];
 
 void rgb_blink_dir(void);
+void mu02_hang_guard_start(void);
 void hs_reset_settings(void);
 void rgb_matrix_hs_indicator(void);
 void rgb_matrix_hs_indicator_set(uint8_t index, RGB rgb, uint32_t interval, uint8_t times);
@@ -135,6 +136,7 @@ void keyboard_post_init_kb(void) {
 
     eeconfig_confinfo_init();
     mu02_apply_sleep_timeout();
+    mu02_hang_guard_start();
 
 #ifdef LED_POWER_EN_PIN
     gpio_set_pin_output(LED_POWER_EN_PIN);
@@ -511,7 +513,8 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
         case QK_BOOT: {
             if (record->event.pressed) {
                 dprintf("into boot!!!\r\n");
-                eeconfig_disable();
+                // The vendor code called eeconfig_disable() here, wiping every setting
+                // (key remaps, lighting, sleep) whenever Fn+RShift+Esc was used.
                 bootloader_jump();
             }
         } break;
@@ -744,6 +747,9 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
         } break;
         case HS_DIR: {
             if (record->event.pressed) {
+                // Release everything first: a WASD/arrow key held across the swap would
+                // otherwise be released as the other key and stay stuck (auto-repeat).
+                clear_keyboard();
                 confinfo.dir_flag = !confinfo.dir_flag;
                 rgb_test_open     = hsv_to_rgb((HSV){.h = 0, .s = 0, .v = RGB_MATRIX_VAL_STEP * 5});
                 rgb_matrix_hs_indicator_set(0xFF, (RGB){rgb_test_open.r, rgb_test_open.g, rgb_test_open.b}, 250, 1);
@@ -976,6 +982,44 @@ static void mu02_housekeeping(void) { // loop
     }
 }
 
+/* Hang recovery. A user saw the board lock up while awake (lights frozen on one frame,
+ * no keys, BLE link still up) until the battery was pulled. A ChibiOS virtual timer checks
+ * that the main loop is still running and resets the MCU if it has been stuck for
+ * MU02_HANG_RESET_MS; a hard fault resets too instead of spinning forever. The timer is
+ * stopped around STOP mode (see wls.c) so it can neither wake nor reset a sleeping board. */
+#ifndef MU02_HANG_RESET_MS
+#    define MU02_HANG_RESET_MS 5000
+#endif
+
+static virtual_timer_t mu02_hang_vt;
+static volatile systime_t mu02_heartbeat;
+
+static void mu02_hang_check(virtual_timer_t *vtp, void *p) {
+    (void)vtp;
+    (void)p;
+    if (chVTTimeElapsedSinceX(mu02_heartbeat) > TIME_MS2I(MU02_HANG_RESET_MS)) {
+        NVIC_SystemReset();
+    }
+}
+
+void mu02_hang_guard_start(void) {
+    static bool initialised = false;
+    if (!initialised) {
+        chVTObjectInit(&mu02_hang_vt);
+        initialised = true;
+    }
+    mu02_heartbeat = chVTGetSystemTimeX();
+    chVTSetContinuous(&mu02_hang_vt, TIME_MS2I(500), mu02_hang_check, NULL);
+}
+
+void mu02_hang_guard_stop(void) {
+    chVTReset(&mu02_hang_vt);
+}
+
+void HardFault_Handler(void) {
+    NVIC_SystemReset();
+}
+
 #ifdef WIRELESS_ENABLE
 /* In USB mode with the cable pulled, the USB stack suspends the board after 3s and the
  * lights go off (suspend_power_down). Switching to BT/2.4G with Fn keys or plugging back
@@ -998,6 +1042,7 @@ static void mu02_resume_lights(void) {
 #endif
 
 void housekeeping_task_kb(void) {
+    mu02_heartbeat = chVTGetSystemTimeX();
 #ifdef WIRELESS_ENABLE
     wireless_task();
     mu02_resume_lights();
