@@ -511,7 +511,8 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
         case QK_BOOT: {
             if (record->event.pressed) {
                 dprintf("into boot!!!\r\n");
-                eeconfig_disable();
+                // The vendor code called eeconfig_disable() here, wiping every setting
+                // (key remaps, lighting, sleep) whenever Fn+RShift+Esc was used.
                 bootloader_jump();
             }
         } break;
@@ -744,6 +745,9 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
         } break;
         case HS_DIR: {
             if (record->event.pressed) {
+                // Release everything first: a WASD/arrow key held across the swap would
+                // otherwise be released as the other key and stay stuck (auto-repeat).
+                clear_keyboard();
                 confinfo.dir_flag = !confinfo.dir_flag;
                 rgb_test_open     = hsv_to_rgb((HSV){.h = 0, .s = 0, .v = RGB_MATRIX_VAL_STEP * 5});
                 rgb_matrix_hs_indicator_set(0xFF, (RGB){rgb_test_open.r, rgb_test_open.g, rgb_test_open.b}, 250, 1);

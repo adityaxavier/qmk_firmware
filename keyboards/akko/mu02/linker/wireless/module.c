@@ -52,6 +52,10 @@
 #    define MD_DONGLE_PRODUCT PRODUCT " Dongle"
 #endif
 
+#ifndef MD_RX_FRAME_TIMEOUT
+#    define MD_RX_FRAME_TIMEOUT 20
+#endif
+
 #ifndef MD_RAW_SIZE
 #    define MD_RAW_SIZE 32
 #endif
@@ -129,9 +133,19 @@ void md_receive_host_cb(bool resume) {}
 static void md_receive_msg_task(void) {
     static uint32_t data_count = 0x00;
     static uint8_t data_remain = 0x00;
+    static uint32_t last_byte  = 0x00;
+
+    /* A frame arrives in one burst (a few ms at 115200 baud). Drop a half-received frame
+     * after a pause: the first bytes of a message that wakes the MCU from STOP are lost,
+     * and the vendor parser then glued the leftover onto the next message, swallowing an
+     * ACK or a "connected" state update. */
+    if (data_count && sync_timer_elapsed32(last_byte) > MD_RX_FRAME_TIMEOUT) {
+        data_count = 0;
+    }
 
     while (uart_available()) {
         uint8_t data = uart_read();
+        last_byte    = sync_timer_read32();
 
         switch (data_count) {
             case 0: { // cmd
