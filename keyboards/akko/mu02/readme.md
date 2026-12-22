@@ -20,7 +20,7 @@ See the [build environment setup](https://docs.qmk.fm/#/getting_started_build_to
 The WB32 DFU bootloader is in ROM, so a failed flash can always be retried. Connect the keyboard with a USB cable first. Enter the bootloader in one of these ways:
 
 * **Bootmagic reset**: hold `Esc` while plugging in the USB cable (this also clears saved settings).
-* **Keycode**: hold `Fn` + `Right Shift`, then press `Esc` (`QK_BOOT`). This also clears saved settings so the new firmware starts clean.
+* **Keycode**: hold `Fn` + `Right Shift`, then press `Esc` (`QK_BOOT`). Saved settings are kept.
 
 ## Flashing from macOS
 
@@ -57,3 +57,8 @@ The same settings are on VIA custom channel 0 for other tools:
 * The "battery empty" sleep could trigger on a missing battery reading and disabled every key as a wake source, so only USB or pulling the battery brought the board back. It now needs a real reading and any key wakes it.
 * The board no longer polls the radio module every second while asleep, and reconnect requests after waking are rate-limited instead of restarted on every key press.
 * Sleep timeout defaults to 10 minutes (was 5) and is configurable through VIA. Turning the knob also wakes the board.
+
+## Bluetooth
+
+* `Fn` + `E` / `R` / `T`: Bluetooth 1 / 2 / 3. Hold for 3 seconds to pair. Tapping the slot already in use restarts the radio and reconnects.
+* If the link stays down while the keyboard is awake, the firmware restarts the radio by itself after 8 seconds, then after 16, 32 and every 60 seconds.

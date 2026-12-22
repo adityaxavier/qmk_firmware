@@ -14,7 +14,118 @@
 #    define WLS_RECONNECT_INTERVAL 2000
 #endif
 
+// Link down for this long: restart the radio's Bluetooth. Doubles up to the maximum.
+#ifndef WLS_LINK_RETRY_MIN
+#    define WLS_LINK_RETRY_MIN 8000
+#endif
+#ifndef WLS_LINK_RETRY_MAX
+#    define WLS_LINK_RETRY_MAX 60000
+#endif
+// How long the radio stays switched off during a restart.
+#ifndef WLS_LINK_RESTART_GAP
+#    define WLS_LINK_RESTART_GAP 500
+#endif
+// How long the module gets to confirm a link after a wake-up.
+#ifndef WLS_LINK_VERIFY_TIMEOUT
+#    define WLS_LINK_VERIFY_TIMEOUT 1500
+#endif
+
 static uint8_t wls_devs = DEVS_USB;
+
+static bool link_restarting = false; // radio off, waiting to select the device again
+static uint32_t link_restart_time = 0;
+static bool link_down = false;
+static uint32_t link_down_time = 0;
+static uint32_t link_retry_delay = WLS_LINK_RETRY_MIN;
+static bool link_verifying = false;
+static uint32_t link_verify_time = 0;
+static uint8_t link_verify_msgs = 0;
+static bool link_module_confirms = false; // the module has confirmed a live link before
+
+static bool wireless_is_bt(uint8_t devs) {
+    return (devs >= DEVS_BT1) && (devs <= DEVS_BT5);
+}
+
+/* Switch the radio's Bluetooth off and on again, like going to USB mode and back by hand.
+ * Selecting the device it is already on is not always enough to get it advertising again.
+ * This talks to the module directly: wireless_devs_change() counts as user activity and
+ * would keep the keyboard from ever going to sleep while the host is away. */
+void wireless_link_restart(void) {
+    if (!wireless_is_bt(wls_devs) || link_restarting) {
+        return;
+    }
+    md_send_devctrl(MD_SND_CMD_DEVCTRL_USB);
+    *md_getp_state()     = MD_STATE_DISCONNECTED;
+    *md_getp_indicator() = 0;
+    link_restarting      = true;
+    link_restart_time    = sync_timer_read32();
+    link_verifying       = false;
+}
+
+bool wireless_link_is_restarting(void) {
+    return link_restarting;
+}
+
+static void wireless_link_task(void) {
+    if (!wireless_is_bt(wls_devs)) {
+        link_restarting = false;
+        link_verifying  = false;
+        link_down       = false;
+        return;
+    }
+
+    if (link_restarting) {
+        if (sync_timer_elapsed32(link_restart_time) >= WLS_LINK_RESTART_GAP) {
+            link_restarting = false;
+            link_down       = false;
+            md_devs_change(wls_devs, false);
+        }
+        return;
+    }
+
+    if (lpwr_get_state() != LPWR_NORMAL) {
+        link_down = false;
+        return;
+    }
+
+    switch (*md_getp_state()) {
+        case MD_STATE_CONNECTED: {
+            link_down        = false;
+            link_retry_delay = WLS_LINK_RETRY_MIN;
+
+            /* The state may be left over from before the MCU slept: a "disconnected" message
+             * can get lost while it is in STOP, and then nothing ever reconnects. */
+            if (link_verifying) {
+                uint32_t elapsed = sync_timer_elapsed32(link_verify_time);
+
+                if (md_get_link_msgs() != link_verify_msgs) {
+                    link_verifying       = false;
+                    link_module_confirms = true;
+                } else if ((elapsed >= WLS_LINK_VERIFY_TIMEOUT && !smsg_is_busy()) || (elapsed >= WLS_LINK_VERIFY_TIMEOUT * 2)) {
+                    link_verifying = false;
+                    // Never drop a good link because this module doesn't confirm at all.
+                    if (link_module_confirms) {
+                        wireless_link_restart();
+                    }
+                }
+            }
+        } break;
+        case MD_STATE_PAIRING: {
+            link_down      = false;
+            link_verifying = false;
+        } break;
+        default: {
+            link_verifying = false;
+            if (!link_down) {
+                link_down      = true;
+                link_down_time = sync_timer_read32();
+            } else if (sync_timer_elapsed32(link_down_time) >= link_retry_delay) {
+                link_retry_delay = MIN(link_retry_delay * 2, WLS_LINK_RETRY_MAX);
+                wireless_link_restart();
+            }
+        } break;
+    }
+}
 
 /* Called when a report cannot be sent because the link is down.
  * The vendor code re-sent the "switch to device" command on every single
@@ -22,6 +133,12 @@ static uint8_t wls_devs = DEVS_USB;
  * reconnect and made waking up very slow. Only nudge it every 2s. */
 static void wireless_request_reconnect(void) {
     static uint32_t last_request = 0;
+
+    // Selecting the device again would cancel pairing, or cut a radio restart short.
+    if (*md_getp_state() == MD_STATE_PAIRING || link_restarting) {
+        return;
+    }
+    link_retry_delay = WLS_LINK_RETRY_MIN; // somebody is typing: don't wait out a long back-off
 
     if (last_request && sync_timer_elapsed32(last_request) < WLS_RECONNECT_INTERVAL) {
         return;
@@ -72,6 +189,7 @@ void wireless_send_keyboard(report_keyboard_t *report) {
     uint8_t wls_report_kb[MD_SND_CMD_KB_LEN] = {0};
 
     if (*md_getp_state() != MD_STATE_CONNECTED) {
+        md_set_report_lost(); // send the current keys once the link is back
         wireless_request_reconnect();
         return;
     }
@@ -222,8 +340,17 @@ void wireless_devs_change(uint8_t old_devs, uint8_t new_devs, bool reset) {
     }
 
     if ((wls_devs != new_devs) || reset) {
+        link_restarting      = false;
+        link_verifying       = false;
+        link_down            = false;
+        link_retry_delay     = WLS_LINK_RETRY_MIN;
         *md_getp_state()     = MD_STATE_DISCONNECTED;
         *md_getp_indicator() = 0;
+    } else if (wireless_is_bt(new_devs) && (*md_getp_state() == MD_STATE_CONNECTED)) {
+        // Woken up with the link supposedly alive: the module should confirm it.
+        link_verifying   = true;
+        link_verify_time = sync_timer_read32();
+        link_verify_msgs = md_get_link_msgs();
     }
 
     wls_devs = new_devs;
@@ -250,6 +377,7 @@ void wireless_task(void) {
     lpwr_task();
     md_main_task();
     wireless_post_task();
+    wireless_link_task();
 
     /* A key report was lost on the way to the module: once the queue has drained,
      * send the current key state again so the host releases any key it thinks is

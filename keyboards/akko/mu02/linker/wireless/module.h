@@ -121,6 +121,8 @@ bool md_inquire_bat(void);
 uint8_t md_get_version(void);
 bool md_bat_is_valid(void);
 bool md_take_report_lost(void);
+void md_set_report_lost(void);
+uint8_t md_get_link_msgs(void);
 uint8_t *md_getp_state(void);
 uint8_t *md_getp_bat(void);
 uint8_t *md_getp_indicator(void);
