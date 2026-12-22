@@ -1041,10 +1041,64 @@ static void mu02_resume_lights(void) {
 }
 #endif
 
+#ifdef WIRELESS_ENABLE
+/* USB sometimes fails to enumerate after a reboot or a switch from BT to USB (the U light
+ * blinks forever). Nothing retried it: usb_transport_enable() only restarts USB on a mode
+ * change, so the user had to toggle modes until it worked. While in USB mode with the cable
+ * in, restart the USB connection until the host has configured us once, backing off so a
+ * plain charger or a powered-off computer doesn't cause constant restarts. */
+#    ifndef MU02_USB_RETRY_MIN_MS
+#        define MU02_USB_RETRY_MIN_MS 4000
+#    endif
+#    ifndef MU02_USB_RETRY_MAX_MS
+#        define MU02_USB_RETRY_MAX_MS 60000
+#    endif
+
+static void mu02_usb_retry(void) {
+    static bool     waiting = false;
+    static bool     linked  = false; // host configured us since the cable/mode last changed
+    static uint32_t since   = 0;
+    static uint32_t delay   = MU02_USB_RETRY_MIN_MS;
+
+    if (get_transport() != TRANSPORT_USB || !gpio_read_pin(HS_BAT_CABLE_PIN)) {
+        waiting = false;
+        linked  = false;
+        return;
+    }
+    if (USB_DRIVER.state == USB_ACTIVE) {
+        linked = true;
+    }
+    if (linked) { // connected, or suspended because the computer is asleep
+        waiting = false;
+        return;
+    }
+    if (!waiting) {
+        waiting = true;
+        since   = timer_read32();
+        delay   = MU02_USB_RETRY_MIN_MS;
+        return;
+    }
+    if (timer_elapsed32(since) < delay) {
+        return;
+    }
+
+    extern bool last_suspend_state;
+    last_suspend_state = true; // as in usb_transport_enable(): run the wake-up handler once configured
+    usb_power_disconnect();
+    wait_ms(20);
+    usb_power_connect();
+    restart_usb_driver(&USB_DRIVER);
+
+    since = timer_read32();
+    delay = MIN(delay * 2, MU02_USB_RETRY_MAX_MS);
+}
+#endif
+
 void housekeeping_task_kb(void) {
     mu02_heartbeat = chVTGetSystemTimeX();
 #ifdef WIRELESS_ENABLE
     wireless_task();
+    mu02_usb_retry();
     mu02_resume_lights();
 #endif
     mu02_housekeeping();
