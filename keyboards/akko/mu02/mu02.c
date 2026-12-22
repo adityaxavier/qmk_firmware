@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include QMK_KEYBOARD_H
-#include "bootmagic.h"
+#ifdef BOOTMAGIC_ENABLE
+#    include "bootmagic.h"
+#endif
 #include "wls/wls.h"
 #include "rgb_record/rgb_record.h"
 
@@ -1028,6 +1030,7 @@ void lpwr_wakeup_reset(void) {
 }
 #endif
 
+#ifdef BOOTMAGIC_ENABLE
 /* Esc can be the key that woke the board, or be held while a hung board recovers. Only treat
  * it as "enter the bootloader and clear settings" on a real power-up. */
 bool bootmagic_should_reset(void) {
@@ -1036,6 +1039,7 @@ bool bootmagic_should_reset(void) {
     PWR->GPREG0 = 0;
     return power_up && (matrix_get_row(BOOTMAGIC_ROW) & ((matrix_row_t)1 << BOOTMAGIC_COLUMN));
 }
+#endif
 
 static virtual_timer_t mu02_hang_vt;
 static volatile systime_t mu02_heartbeat;
