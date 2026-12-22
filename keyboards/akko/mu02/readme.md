@@ -63,3 +63,7 @@ The same settings are on VIA custom channel 0 for other tools:
 * `Fn` + `E` / `R` / `T`: Bluetooth 1 / 2 / 3. Hold for 3 seconds to pair. Double-tap the slot already in use to restart the radio and reconnect; a single tap is enough if the link is down.
 * If the link stays down for 30 seconds while the keyboard is awake, the firmware restarts the radio once by itself.
 * Waking from sleep restarts the keyboard's main chip, so the first key press may only wake it.
+
+## Freeze recovery
+
+If the firmware freezes it resets itself. The whole board then flashes three times: red if the hardware watchdog did it (interrupts were blocked), purple if the main loop was stuck, yellow after a processor fault. A normal wake-up doesn't flash.

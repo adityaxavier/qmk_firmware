@@ -5,6 +5,7 @@
 #include "module.h"
 #include "smsg.h"
 #include "uart.h"
+#include "uart_isr.h"
 
 #ifndef MD_BAUD_RATE
 #    define MD_BAUD_RATE 115200
@@ -313,7 +314,10 @@ static void md_send_pkt_task(void) {
 
 void md_init(void) {
 
+    md_uart_isr_install();
     uart_init(MD_BAUD_RATE);
+    // Keep the line idle (high) when the radio isn't driving it.
+    palSetLineMode(UART_RX_PIN, PAL_MODE_ALTERNATE(UART_RX_PAL_MODE) | PAL_OUTPUT_SPEED_HIGHEST | PAL_WB32_PUPDR_PULLUP);
     smsg_init();
 
     memset(md_pkt_payload, 0, sizeof(md_pkt_payload));
@@ -321,6 +325,7 @@ void md_init(void) {
 
 void md_main_task(void) {
 
+    md_uart_isr_task();
     md_send_pkt_task();
     md_receive_msg_task();
 }

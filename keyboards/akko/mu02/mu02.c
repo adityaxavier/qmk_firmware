@@ -52,6 +52,7 @@ hs_rgb_indicator_t hs_rgb_bat[HS_RGB_BAT_COUNT];
 
 void rgb_blink_dir(void);
 void mu02_hang_guard_start(void);
+static void mu02_show_recovery(void);
 void hs_reset_settings(void);
 void rgb_matrix_hs_indicator(void);
 void rgb_matrix_hs_indicator_set(uint8_t index, RGB rgb, uint32_t interval, uint8_t times);
@@ -244,6 +245,7 @@ void wireless_post_task(void) {
         md_send_devctrl(MD_SND_CMD_DEVCTRL_SLEEP_2G4_EN); // timeout 30min to sleep in 2.4g mode, enable
         wireless_devs_change(!confinfo.devs, confinfo.devs, false);
         wireless_link_check_after_boot();
+        mu02_show_recovery();
         post_init_timer = 0x00;
     }
 #    if defined(HS_BT_DEF_PIN) && defined(HS_2G4_DEF_PIN)
@@ -540,6 +542,7 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
                 dprintf("into boot!!!\r\n");
                 // The vendor code called eeconfig_disable() here, wiping every setting
                 // (key remaps, lighting, sleep) whenever Fn+RShift+Esc was used.
+                PWR->GPREG0 = 0; // a requested reset, not a recovery
                 bootloader_jump();
             }
         } break;
@@ -1007,26 +1010,72 @@ static void mu02_housekeeping(void) { // loop
     }
 }
 
-/* Hang recovery. A user saw the board lock up while awake (lights frozen on one frame,
- * no keys, BLE link still up) until the battery was pulled. A ChibiOS virtual timer checks
- * that the main loop is still running and resets the MCU if it has been stuck for
- * MU02_HANG_RESET_MS; a hard fault resets too instead of spinning forever. The timer is
- * stopped around STOP mode (see wls.c) so it can neither wake nor reset a sleeping board. */
+/* Hang recovery, in two layers:
+ * - A ChibiOS virtual timer resets the MCU when the main loop hasn't run for
+ *   MU02_HANG_RESET_MS.
+ * - The same timer feeds the hardware window watchdog, which resets the MCU about 20 ms
+ *   after the system tick stops. That covers what the timer can't: interrupts left masked, or
+ *   an interrupt handler that never returns. A user's board froze like that (lights stuck on
+ *   one frame, no keys, BLE link up) and the timer alone didn't recover it.
+ * The hardware watchdog runs off the peripheral clock, which is stopped in STOP mode. Its
+ * clock is also gated right before, see lpwr_stop_hook_pre(). */
 #ifndef MU02_HANG_RESET_MS
 #    define MU02_HANG_RESET_MS 5000
 #endif
+#define MU02_WWDG_FEED_MS 2
+#define MU02_WWDG_RELOAD (WWDG_CR_WDGA | WWDG_CR_T) // longest period
 
-/* Marks a reset made by the firmware. The register survives a reset, not a power cycle. */
-#define MU02_RESET_MAGIC 0x5AA5
+/* Why the MCU was reset. The register survives a reset, not a power cycle. */
+enum mu02_boot_reason {
+    BOOT_POWER_UP = 0,
+    BOOT_RUNNING  = 0x5AA0, // was running normally: the hardware watchdog fired
+    BOOT_WAKE     = 0x5AA1,
+    BOOT_HANG     = 0x5AA2,
+    BOOT_FAULT    = 0x5AA3,
+};
 
-static void mu02_reset(void) {
-    PWR->GPREG0 = MU02_RESET_MAGIC;
+static uint32_t mu02_boot_reason = BOOT_POWER_UP;
+
+static void mu02_reset(uint32_t reason) {
+    PWR->GPREG0 = reason;
     NVIC_SystemReset();
+}
+
+// A reset that was asked for (reboot or bootloader key, VIA) is not a recovery.
+bool shutdown_kb(bool jump_to_bootloader) {
+    PWR->GPREG0 = BOOT_POWER_UP;
+    return shutdown_user(jump_to_bootloader);
+}
+
+void keyboard_pre_init_kb(void) {
+    mu02_boot_reason = PWR->GPREG0;
+    PWR->GPREG0      = BOOT_POWER_UP;
+    if (mu02_boot_reason < BOOT_RUNNING || mu02_boot_reason > BOOT_FAULT) {
+        mu02_boot_reason = BOOT_POWER_UP;
+    }
+    keyboard_pre_init_user();
+}
+
+/* Flash the board once after a recovery, so a freeze can be told apart from a normal wake. */
+static void mu02_show_recovery(void) {
+    switch (mu02_boot_reason) {
+        case BOOT_RUNNING:
+            rgb_matrix_hs_indicator_set(0xFF, (RGB){0x6E, 0x00, 0x00}, 250, 3); // red
+            break;
+        case BOOT_HANG:
+            rgb_matrix_hs_indicator_set(0xFF, (RGB){0x6E, 0x00, 0x6E}, 250, 3); // purple
+            break;
+        case BOOT_FAULT:
+            rgb_matrix_hs_indicator_set(0xFF, (RGB){0x6E, 0x6E, 0x00}, 250, 3); // yellow
+            break;
+        default:
+            break;
+    }
 }
 
 #ifdef WIRELESS_ENABLE
 void lpwr_wakeup_reset(void) {
-    mu02_reset();
+    mu02_reset(BOOT_WAKE);
 }
 #endif
 
@@ -1034,9 +1083,8 @@ void lpwr_wakeup_reset(void) {
 /* Esc can be the key that woke the board, or be held while a hung board recovers. Only treat
  * it as "enter the bootloader and clear settings" on a real power-up. */
 bool bootmagic_should_reset(void) {
-    bool power_up = (PWR->GPREG0 != MU02_RESET_MAGIC) && !(RCC->RSTSTAT & RCC_RSTSTAT_SFTRSTF);
+    bool power_up = (mu02_boot_reason == BOOT_POWER_UP) && !(RCC->RSTSTAT & RCC_RSTSTAT_SFTRSTF);
 
-    PWR->GPREG0 = 0;
     return power_up && (matrix_get_row(BOOTMAGIC_ROW) & ((matrix_row_t)1 << BOOTMAGIC_COLUMN));
 }
 #endif
@@ -1048,8 +1096,9 @@ static void mu02_hang_check(virtual_timer_t *vtp, void *p) {
     (void)vtp;
     (void)p;
     if (chVTTimeElapsedSinceX(mu02_heartbeat) > TIME_MS2I(MU02_HANG_RESET_MS)) {
-        mu02_reset();
+        mu02_reset(BOOT_HANG);
     }
+    WWDG->CR = MU02_WWDG_RELOAD;
 }
 
 void mu02_hang_guard_start(void) {
@@ -1059,15 +1108,26 @@ void mu02_hang_guard_start(void) {
         initialised = true;
     }
     mu02_heartbeat = chVTGetSystemTimeX();
-    chVTSetContinuous(&mu02_hang_vt, TIME_MS2I(500), mu02_hang_check, NULL);
+    PWR->GPREG0    = BOOT_RUNNING;
+    chVTSetContinuous(&mu02_hang_vt, TIME_MS2I(MU02_WWDG_FEED_MS), mu02_hang_check, NULL);
+
+    chSysLock();
+    rccEnableAPB2(RCC_APB2ENR_WWDGEN);
+    WWDG->CFR = WWDG_CFR_WDGTB | WWDG_CFR_W; // slowest clock, feeding allowed at any time
+    WWDG->CR  = MU02_WWDG_RELOAD;
+    chSysUnlock();
 }
 
 void mu02_hang_guard_stop(void) {
     chVTReset(&mu02_hang_vt);
+    chSysLock();
+    WWDG->CR = MU02_WWDG_RELOAD;
+    rccDisableAPB2(RCC_APB2ENR_WWDGEN);
+    chSysUnlock();
 }
 
 void HardFault_Handler(void) {
-    mu02_reset();
+    mu02_reset(BOOT_FAULT);
 }
 
 #ifdef WIRELESS_ENABLE

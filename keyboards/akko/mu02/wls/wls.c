@@ -171,8 +171,6 @@ extern void mu02_hang_guard_stop(void);
 
 void lpwr_stop_hook_pre(void) {
 
-    mu02_hang_guard_stop();
-
     gpio_write_pin_low(LED_POWER_EN_PIN);
     gpio_write_pin_low(A9);
     gpio_write_pin_low(HS_LED_BOOSTING_PIN);
@@ -186,6 +184,8 @@ void lpwr_stop_hook_pre(void) {
         }
         lpwr_set_sleep_wakeupcd(LPWR_WAKEUP_UART);
     }
+
+    mu02_hang_guard_stop();
 }
 
 void lpwr_stop_hook_post(void) {
