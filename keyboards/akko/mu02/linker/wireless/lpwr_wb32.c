@@ -116,7 +116,18 @@ void lpwr_exti_init(void) {
 void lpwr_clock_enable_user(void) __attribute__((weak));
 void lpwr_clock_enable_user(void) {}
 
+#ifdef LPWR_WAKEUP_RESET
+void lpwr_wakeup_reset(void) __attribute__((weak));
+void lpwr_wakeup_reset(void) {
+    NVIC_SystemReset();
+}
+#endif
+
 void lpwr_clock_enable(void) {
+
+#ifdef LPWR_WAKEUP_RESET
+    lpwr_wakeup_reset();
+#endif
 
     __early_init();
 

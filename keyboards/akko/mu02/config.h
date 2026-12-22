@@ -69,6 +69,13 @@
  * picks another value with the VIA "Sleep timeout" setting. The vendor default was 5 min. */
 #define LPWR_TIMEOUT                        (10 * 60 * 1000)
 
+/* Wake up by resetting the MCU instead of restoring clocks and peripherals by hand, and only
+ * for a key, the knob or the cable. Same as the Bridge75 (same MCU and radio protocol). The
+ * radio's messages woke the board over and over during long sleeps, and each hand-made
+ * restore was a chance to lock up. */
+#define LPWR_WAKEUP_RESET
+#define LPWR_UART_WAKEUP_DISABLE
+
 /* SPI */
 #define SPI_DRIVER                          SPIDQ
 #define SPI_SCK_PIN                         B3

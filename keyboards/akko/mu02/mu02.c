@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include QMK_KEYBOARD_H
+#include "bootmagic.h"
 #include "wls/wls.h"
 #include "rgb_record/rgb_record.h"
 
@@ -240,6 +241,7 @@ void wireless_post_task(void) {
         md_send_devctrl(MD_SND_CMD_DEVCTRL_SLEEP_BT_EN);  // timeout 30min to sleep in bt mode, enable
         md_send_devctrl(MD_SND_CMD_DEVCTRL_SLEEP_2G4_EN); // timeout 30min to sleep in 2.4g mode, enable
         wireless_devs_change(!confinfo.devs, confinfo.devs, false);
+        wireless_link_check_after_boot();
         post_init_timer = 0x00;
     }
 #    if defined(HS_BT_DEF_PIN) && defined(HS_2G4_DEF_PIN)
@@ -1012,6 +1014,29 @@ static void mu02_housekeeping(void) { // loop
 #    define MU02_HANG_RESET_MS 5000
 #endif
 
+/* Marks a reset made by the firmware. The register survives a reset, not a power cycle. */
+#define MU02_RESET_MAGIC 0x5AA5
+
+static void mu02_reset(void) {
+    PWR->GPREG0 = MU02_RESET_MAGIC;
+    NVIC_SystemReset();
+}
+
+#ifdef WIRELESS_ENABLE
+void lpwr_wakeup_reset(void) {
+    mu02_reset();
+}
+#endif
+
+/* Esc can be the key that woke the board, or be held while a hung board recovers. Only treat
+ * it as "enter the bootloader and clear settings" on a real power-up. */
+bool bootmagic_should_reset(void) {
+    bool power_up = (PWR->GPREG0 != MU02_RESET_MAGIC) && !(RCC->RSTSTAT & RCC_RSTSTAT_SFTRSTF);
+
+    PWR->GPREG0 = 0;
+    return power_up && (matrix_get_row(BOOTMAGIC_ROW) & ((matrix_row_t)1 << BOOTMAGIC_COLUMN));
+}
+
 static virtual_timer_t mu02_hang_vt;
 static volatile systime_t mu02_heartbeat;
 
@@ -1019,7 +1044,7 @@ static void mu02_hang_check(virtual_timer_t *vtp, void *p) {
     (void)vtp;
     (void)p;
     if (chVTTimeElapsedSinceX(mu02_heartbeat) > TIME_MS2I(MU02_HANG_RESET_MS)) {
-        NVIC_SystemReset();
+        mu02_reset();
     }
 }
 
@@ -1038,7 +1063,7 @@ void mu02_hang_guard_stop(void) {
 }
 
 void HardFault_Handler(void) {
-    NVIC_SystemReset();
+    mu02_reset();
 }
 
 #ifdef WIRELESS_ENABLE

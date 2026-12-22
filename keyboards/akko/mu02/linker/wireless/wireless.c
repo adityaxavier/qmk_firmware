@@ -22,6 +22,10 @@
 #ifndef WLS_LINK_STABLE_TIME
 #    define WLS_LINK_STABLE_TIME 60000
 #endif
+// After a boot, how long the module gets to report its link before it is restarted.
+#ifndef WLS_LINK_BOOT_TIMEOUT
+#    define WLS_LINK_BOOT_TIMEOUT 2000
+#endif
 // How long the radio stays switched off during a restart.
 #ifndef WLS_LINK_RESTART_GAP
 #    define WLS_LINK_RESTART_GAP 500
@@ -32,6 +36,7 @@ static uint8_t wls_devs = DEVS_USB;
 static bool link_restarting       = false; // radio off, waiting to select the device again
 static uint32_t link_restart_time = 0;
 static bool link_auto_used        = false; // automatic restart spent for this outage
+static bool link_boot_check       = false;
 static bool link_was_up           = false;
 static uint32_t link_since        = 0; // when the link last went up or down
 
@@ -44,6 +49,7 @@ static bool wireless_is_bt(uint8_t devs) {
 static void wireless_link_reset(void) {
     link_restarting = false;
     link_auto_used  = false;
+    link_boot_check = false;
     link_was_up     = false;
     link_since      = sync_timer_read32();
 }
@@ -66,6 +72,13 @@ void wireless_link_restart(void) {
 
 bool wireless_link_is_restarting(void) {
     return link_restarting;
+}
+
+/* The radio keeps running while the MCU resets, so it can already be connected and have
+ * nothing new to report. Without a state from it no key would be sent. */
+void wireless_link_check_after_boot(void) {
+    link_boot_check = true;
+    link_since      = sync_timer_read32();
 }
 
 /* The host can take a long time to come back, and every restart aborts a reconnect that is
@@ -92,6 +105,16 @@ static void wireless_link_task(void) {
     }
 
     bool up = (*md_getp_state() == MD_STATE_CONNECTED);
+
+    if (link_boot_check) {
+        if (up) {
+            link_boot_check = false;
+        } else if (sync_timer_elapsed32(link_since) >= WLS_LINK_BOOT_TIMEOUT) {
+            link_boot_check = false;
+            wireless_link_restart();
+        }
+        return;
+    }
 
     if (up != link_was_up) {
         link_was_up = up;
@@ -341,6 +364,12 @@ void wireless_post_task(void) __attribute__((weak));
 void wireless_post_task(void) {}
 
 void wireless_task(void) {
+
+    // QMK installs the USB host driver after keyboard_post_init_kb() has selected wireless.
+    // Without this, keys went to USB after every reboot in a wireless mode.
+    if (get_transport() == TRANSPORT_WLS) {
+        wls_transport_enable(true);
+    }
 
     wireless_pre_task();
     lpwr_task();

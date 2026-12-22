@@ -19,7 +19,7 @@ See the [build environment setup](https://docs.qmk.fm/#/getting_started_build_to
 
 The WB32 DFU bootloader is in ROM, so a failed flash can always be retried. Connect the keyboard with a USB cable first. Enter the bootloader in one of these ways:
 
-* **Bootmagic reset**: hold `Esc` while plugging in the USB cable (this also clears saved settings).
+* **Bootmagic reset**: with the battery disconnected, hold `Esc` while plugging in the USB cable (this also clears saved settings).
 * **Keycode**: hold `Fn` + `Right Shift`, then press `Esc` (`QK_BOOT`). Saved settings are kept.
 
 ## Flashing from macOS
@@ -62,3 +62,4 @@ The same settings are on VIA custom channel 0 for other tools:
 
 * `Fn` + `E` / `R` / `T`: Bluetooth 1 / 2 / 3. Hold for 3 seconds to pair. Double-tap the slot already in use to restart the radio and reconnect; a single tap is enough if the link is down.
 * If the link stays down for 30 seconds while the keyboard is awake, the firmware restarts the radio once by itself.
+* Waking from sleep restarts the keyboard's main chip, so the first key press may only wake it.

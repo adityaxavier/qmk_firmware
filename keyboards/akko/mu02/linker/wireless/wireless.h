@@ -15,3 +15,4 @@ void wireless_post_task(void);
 void wireless_task(void);
 void wireless_link_restart(void);
 bool wireless_link_is_restarting(void);
+void wireless_link_check_after_boot(void);

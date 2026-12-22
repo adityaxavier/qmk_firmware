@@ -179,7 +179,11 @@ void lpwr_stop_hook_pre(void) {
 
     if (lower_sleep) {
         md_send_devctrl(MD_SND_CMD_DEVCTRL_USB);
-        wait_ms(200);
+        // Actually send it: waiting alone doesn't run the send queue.
+        for (uint8_t i = 0; i < 200; i++) {
+            md_main_task();
+            wait_ms(1);
+        }
         lpwr_set_sleep_wakeupcd(LPWR_WAKEUP_UART);
     }
 }
