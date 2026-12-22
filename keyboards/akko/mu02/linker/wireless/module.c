@@ -80,8 +80,6 @@ static bool md_bat_valid = false;
 // MD_SEND_PKT_RETRY). A lost key-up leaves the key held on the host, which then
 // auto-repeats it, so wireless_task() re-sends the current state when this is set.
 static bool md_report_lost = false;
-// Counts link state messages, so wireless.c can tell whether the module answered it.
-static uint8_t md_link_msgs = 0;
 
 static md_info_t md_info = {
     .bat       = 100,
@@ -237,19 +235,15 @@ static void md_receive_msg_task(void) {
                 case MD_REV_CMD_DEVCTRL: {
                     switch (md_rev_payload[1]) {
                         case MD_REV_CMD_DEVCTRL_PAIRING: {
-                            md_link_msgs++;
                             md_info.state = MD_STATE_PAIRING;
                         } break;
                         case MD_REV_CMD_DEVCTRL_CONNECTED: {
-                            md_link_msgs++;
                             md_info.state = MD_STATE_CONNECTED;
                         } break;
                         case MD_REV_CMD_DEVCTRL_DISCONNECTED: {
-                            md_link_msgs++;
                             md_info.state = MD_STATE_DISCONNECTED;
                         } break;
                         case MD_REV_CMD_DEVCTRL_REJECT: {
-                            md_link_msgs++;
                             md_info.state = MD_STATE_REJECT;
                         } break;
                         default:
@@ -351,16 +345,6 @@ bool md_take_report_lost(void) {
     bool lost      = md_report_lost;
     md_report_lost = false;
     return lost;
-}
-
-void md_set_report_lost(void) {
-
-    md_report_lost = true;
-}
-
-uint8_t md_get_link_msgs(void) {
-
-    return md_link_msgs;
 }
 
 bool md_bat_is_valid(void) {

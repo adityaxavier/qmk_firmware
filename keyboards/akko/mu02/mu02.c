@@ -290,6 +290,25 @@ uint32_t wls_process_long_press(uint32_t trigger_time, void *cb_arg) {
     return 0;
 }
 
+/* Fn+E/R/T for the slot already in use. One tap only selects it again (and blinks), which
+ * leaves a working link alone. If the link is down, or on a second tap within 2 s, restart
+ * the radio: the firmware can think it is connected when it isn't. */
+static void mu02_reselect_bt(void) {
+    static uint32_t last_tap = 0;
+    uint8_t         devs     = wireless_get_current_devs();
+
+    if (devs < DEVS_BT1 || devs > DEVS_BT5) {
+        return;
+    }
+    if (*md_getp_state() != MD_STATE_CONNECTED || (last_tap && timer_elapsed32(last_tap) < 2000)) {
+        last_tap = 0;
+        wireless_link_restart();
+    } else {
+        last_tap = timer_read32();
+        wireless_devs_change(devs, devs, false);
+    }
+}
+
 bool process_record_wls(uint16_t keycode, keyrecord_t *record) {
     static uint16_t keycode_shadow                     = 0x00;
     static deferred_token wls_process_long_press_token = INVALID_DEFERRED_TOKEN;
@@ -306,7 +325,7 @@ bool process_record_wls(uint16_t keycode, keyrecord_t *record) {
                 if (wireless_get_current_devs() != wls_dev)                                                                    \
                     wireless_devs_change(wireless_get_current_devs(), wls_dev, false);                                         \
                 else                                                                                                           \
-                    wireless_link_restart(); /* same Bluetooth slot again: reconnect */                                        \
+                    mu02_reselect_bt();                                                                                        \
                 if (wls_process_long_press_token == INVALID_DEFERRED_TOKEN) {                                                  \
                     wls_process_long_press_token = defer_exec(WLS_KEYCODE_PAIR_TIME, wls_process_long_press, &keycode_shadow); \
                 }                                                                                                              \
