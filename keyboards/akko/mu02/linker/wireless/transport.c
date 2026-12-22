@@ -58,8 +58,15 @@ void usb_transport_enable(bool enable) {
         }
     } else {
         if (USB_DRIVER.state == USB_ACTIVE) {
-            chibios_driver.send_keyboard(NULL);
-            chibios_driver.send_nkro(NULL);
+            // Release all keys. The USB driver sends what it is given, so NULL would send
+            // the start of the flash as key presses.
+            report_keyboard_t keyboard = {0};
+            report_nkro_t nkro         = {.report_id = REPORT_ID_NKRO};
+#ifdef KEYBOARD_SHARED_EP
+            keyboard.report_id = REPORT_ID_KEYBOARD;
+#endif
+            chibios_driver.send_keyboard(&keyboard);
+            chibios_driver.send_nkro(&nkro);
         }
 
 #if !defined(KEEP_USB_CONNECTION_IN_WIRELESS_MODE)

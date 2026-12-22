@@ -27,7 +27,8 @@ extern const uint32_t _vectors[];
 static uint32_t ram_vectors[VECTOR_COUNT] __attribute__((aligned(256)));
 _Static_assert(sizeof(ram_vectors) <= 256, "vector table needs a larger alignment");
 
-static volatile bool rx_stopped = false;
+static volatile bool rx_stopped   = false;
+static volatile uint32_t rx_stops = 0;
 
 static OSAL_IRQ_HANDLER(md_uart_isr) {
     OSAL_IRQ_PROLOGUE();
@@ -54,6 +55,7 @@ static OSAL_IRQ_HANDLER(md_uart_isr) {
     if (reads == RX_MAX_READS) {
         u->IER &= ~(UART_IER_RDAIE | UART_IER_RLSIE);
         rx_stopped = true;
+        rx_stops++;
     } else if (reads == 0 && id == UART_IIR_INTID_CTI) {
         (void)u->RBR; // timeout without data: only a read clears it
     } else if (id == UART_IIR_INTID_BUSY) {
@@ -83,6 +85,10 @@ void md_uart_isr_install(void) {
     SCB->VTOR = (uint32_t)ram_vectors;
     __DSB();
     chSysUnlock();
+}
+
+uint32_t md_uart_isr_stops(void) {
+    return rx_stops;
 }
 
 void md_uart_isr_task(void) {

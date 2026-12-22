@@ -7,6 +7,7 @@
 #endif
 #include "wls/wls.h"
 #include "rgb_record/rgb_record.h"
+#include "dbg/dbg.h"
 
 #ifdef WIRELESS_ENABLE
 #    include "wireless.h"
@@ -53,6 +54,7 @@ hs_rgb_indicator_t hs_rgb_bat[HS_RGB_BAT_COUNT];
 void rgb_blink_dir(void);
 void mu02_hang_guard_start(void);
 static void mu02_show_recovery(void);
+static uint32_t mu02_boot_reason;
 void hs_reset_settings(void);
 void rgb_matrix_hs_indicator(void);
 void rgb_matrix_hs_indicator_set(uint8_t index, RGB rgb, uint32_t interval, uint8_t times);
@@ -134,10 +136,11 @@ void eeconfig_confinfo_init(void) {
 
 void keyboard_post_init_kb(void) {
 
-#ifdef CONSOLE_ENABLE
+#if defined(CONSOLE_ENABLE) && !defined(MU02_DEBUG_LOG)
     debug_enable = true;
 #endif
 
+    dbg_init(mu02_boot_reason);
     eeconfig_confinfo_init();
     mu02_apply_sleep_timeout();
     mu02_hang_guard_start();
@@ -221,7 +224,11 @@ void suspend_wakeup_init_kb(void) {
     if (rgb_matrix_get_val() != 0) gpio_write_pin_high(LED_POWER_EN_PIN);
 #    endif
 
-    wireless_devs_change(wireless_get_current_devs(), wireless_get_current_devs(), false);
+#    ifdef KEEP_USB_CONNECTION_IN_WIRELESS_MODE
+    // USB also wakes up in wireless mode then, which is no reason to touch the radio.
+    if (get_transport() == TRANSPORT_USB)
+#    endif
+        wireless_devs_change(wireless_get_current_devs(), wireless_get_current_devs(), false);
     suspend_wakeup_init_user();
     hs_rgb_blink_set_timer(timer_read32());
 }
@@ -1034,7 +1041,7 @@ enum mu02_boot_reason {
     BOOT_FAULT    = 0x5AA3,
 };
 
-static uint32_t mu02_boot_reason = BOOT_POWER_UP;
+static uint32_t mu02_boot_reason; // BOOT_POWER_UP until keyboard_pre_init_kb()
 
 static void mu02_reset(uint32_t reason) {
     PWR->GPREG0 = reason;
@@ -1075,6 +1082,7 @@ static void mu02_show_recovery(void) {
 
 #ifdef WIRELESS_ENABLE
 void lpwr_wakeup_reset(void) {
+    dbg_wake();
     mu02_reset(BOOT_WAKE);
 }
 #endif
@@ -1096,6 +1104,7 @@ static void mu02_hang_check(virtual_timer_t *vtp, void *p) {
     (void)vtp;
     (void)p;
     if (chVTTimeElapsedSinceX(mu02_heartbeat) > TIME_MS2I(MU02_HANG_RESET_MS)) {
+        dbg_hang();
         mu02_reset(BOOT_HANG);
     }
     WWDG->CR = MU02_WWDG_RELOAD;
@@ -1115,6 +1124,7 @@ void mu02_hang_guard_start(void) {
     rccEnableAPB2(RCC_APB2ENR_WWDGEN);
     WWDG->CFR = WWDG_CFR_WDGTB | WWDG_CFR_W; // slowest clock, feeding allowed at any time
     WWDG->CR  = MU02_WWDG_RELOAD;
+    dbg_wwdg_arm();
     chSysUnlock();
 }
 
@@ -1126,9 +1136,15 @@ void mu02_hang_guard_stop(void) {
     chSysUnlock();
 }
 
-void HardFault_Handler(void) {
+void mu02_fault_reset(void) {
     mu02_reset(BOOT_FAULT);
 }
+
+#ifndef MU02_DEBUG_LOG // has its own, which notes where it happened
+void HardFault_Handler(void) {
+    mu02_fault_reset();
+}
+#endif
 
 #ifdef WIRELESS_ENABLE
 /* In USB mode with the cable pulled, the USB stack suspends the board after 3s and the
@@ -1212,6 +1228,7 @@ void housekeeping_task_kb(void) {
     mu02_resume_lights();
 #endif
     mu02_housekeeping();
+    dbg_task();
     housekeeping_task_user();
 }
 

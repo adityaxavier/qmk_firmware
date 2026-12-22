@@ -1,4 +1,6 @@
 #include "wls.h"
+#include "usb_main.h"
+#include "keyboards/akko/mu02/dbg/dbg.h"
 
 
 bool hs_modeio_detection(bool update, uint8_t *mode, uint8_t lsat_btdev) {
@@ -170,6 +172,14 @@ extern void mu02_hang_guard_start(void);
 extern void mu02_hang_guard_stop(void);
 
 void lpwr_stop_hook_pre(void) {
+
+    dbg_log("power: stopping now");
+#ifdef KEEP_USB_CONNECTION_IN_WIRELESS_MODE
+    // USB is still running in this build, and its interrupts would end STOP right away.
+    usbStop(&USB_DRIVER);
+    usbDisconnectBus(&USB_DRIVER);
+    usb_power_disconnect();
+#endif
 
     gpio_write_pin_low(LED_POWER_EN_PIN);
     gpio_write_pin_low(A9);

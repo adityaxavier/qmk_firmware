@@ -6,6 +6,7 @@
 #include "smsg.h"
 #include "uart.h"
 #include "uart_isr.h"
+#include "keyboards/akko/mu02/dbg/dbg.h"
 
 #ifndef MD_BAUD_RATE
 #    define MD_BAUD_RATE 115200
@@ -163,6 +164,7 @@ static void md_receive_msg_task(void) {
                     } break;
                     default: {
                         data_count = 0;
+                        dbg_radio_rx_junk(data);
                     } break;
                 }
                 continue;
@@ -210,7 +212,9 @@ static void md_receive_msg_task(void) {
             } break;
         }
 
-        if (md_check_sum(md_rev_payload, data_count)) {
+        bool sum_ok = md_check_sum(md_rev_payload, data_count);
+        dbg_radio_rx(md_rev_payload, data_count, sum_ok);
+        if (sum_ok) {
             md_send_ack();
 
             if (md_receive_process_kb(md_rev_payload, data_count) != true) {
@@ -286,6 +290,7 @@ static void md_send_pkt_task(void) {
         } break;
         case smsg_state_retry: {
             if (++smsg_retry > MD_SEND_PKT_RETRY) {
+                dbg_radio_tx_result(md_pkt_payload, false, smsg_retry);
                 smsg_retry = 0;
                 if ((md_pkt_payload[0] == MD_SND_CMD_SEND_KB) || (md_pkt_payload[0] == MD_SND_CMD_SEND_NKRO)) {
                     md_report_lost = true;
@@ -295,6 +300,7 @@ static void md_send_pkt_task(void) {
             smsg_set_state(smsg_state_free);
         } break;
         case smsg_state_replied: {
+            dbg_radio_tx_result(md_pkt_payload, true, smsg_retry + 1);
             smsg_retry = 0;
             smsg_pop();
             smsg_set_state(smsg_state_free);
@@ -302,6 +308,9 @@ static void md_send_pkt_task(void) {
         case smsg_state_free: {
             uint32_t size = smsg_peek(md_pkt_payload);
             if (size) {
+                if (!smsg_retry) {
+                    dbg_radio_tx(md_pkt_payload, size);
+                }
                 md_send_pkt(md_pkt_payload, size);
                 smsg_timer = sync_timer_read32();
                 smsg_set_state(smsg_state_busy);

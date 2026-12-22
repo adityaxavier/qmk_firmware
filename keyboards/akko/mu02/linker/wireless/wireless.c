@@ -5,6 +5,7 @@
 #include "quantum.h"
 #include "wireless.h"
 #include "smsg.h"
+#include "keyboards/akko/mu02/dbg/dbg.h"
 
 #ifndef WLS_INQUIRY_BAT_TIME
 #    define WLS_INQUIRY_BAT_TIME 3000
@@ -111,6 +112,7 @@ static void wireless_link_task(void) {
             link_boot_check = false;
         } else if (sync_timer_elapsed32(link_since) >= WLS_LINK_BOOT_TIMEOUT) {
             link_boot_check = false;
+            dbg_log("no link state from the radio after boot: restarting it");
             wireless_link_restart();
         }
         return;
@@ -125,6 +127,7 @@ static void wireless_link_task(void) {
         }
     } else if (!link_auto_used && (sync_timer_elapsed32(link_since) >= WLS_LINK_DOWN_TIMEOUT)) {
         link_auto_used = true;
+        dbg_log("link down for %d s: restarting the radio", WLS_LINK_DOWN_TIMEOUT / 1000);
         wireless_link_restart();
     }
 }
@@ -195,7 +198,8 @@ void wireless_send_keyboard(report_keyboard_t *report) {
     }
 
     if (report != NULL) {
-        memcpy(wls_report_kb, (uint8_t *)report, sizeof(wls_report_kb));
+        // From mods on: with KEYBOARD_SHARED_EP the struct starts with a report ID.
+        memcpy(wls_report_kb, &report->mods, sizeof(wls_report_kb));
     }
     md_send_kb(wls_report_kb);
 }
@@ -334,6 +338,8 @@ void wireless_devs_change_kb(uint8_t old_devs, uint8_t new_devs, bool reset) {}
 
 void wireless_devs_change(uint8_t old_devs, uint8_t new_devs, bool reset) {
     bool changed = (old_devs == DEVS_USB) ? (new_devs != DEVS_USB) : (new_devs == DEVS_USB);
+
+    dbg_log("mode: %u -> %u%s", old_devs, new_devs, reset ? " (pairing)" : "");
 
     if (changed) {
         set_transport((new_devs != DEVS_USB) ? TRANSPORT_WLS : TRANSPORT_USB);
