@@ -15,8 +15,9 @@
 #include "transport.h"
 #include "uart_isr.h"
 #include "dbg.h"
+#include "dbg_irq.h"
 
-#define DBG_MAGIC 0x4D553033 // change with the layout below
+#define DBG_MAGIC 0x4D553035 // change with the layout below
 #define DBG_SIZE 4096        // power of two
 #define DBG_REPLAY 2048      // resent after a freeze, in case the Mac missed it
 #define DBG_BACKTRACE 10
@@ -44,9 +45,24 @@ static struct {
     uint32_t    output; // send the log over USB, and keep USB on in the wireless modes for that
     uint32_t    wake_lines;
     uint32_t    wake_irqs[2];
+    uint32_t    alive_ms; // last time the main loop ran
+    uint32_t    capture_test; // see test_capture()
     dbg_crash_t crash;
     char        buf[DBG_SIZE];
 } dbg __attribute__((section(".ram0.dbg")));
+
+volatile dbg_irq_t        dbg_irq __attribute__((section(".ram0.dbg_irq")));
+static volatile dbg_irq_t dbg_irq_before __attribute__((section(".ram0.dbg_irq"))); // the reset
+
+// Called by the startup code, before the first interrupt can overwrite the trail.
+void __late_init(void) {
+    dbg_irq_before.entered = dbg_irq.entered;
+    dbg_irq_before.left    = dbg_irq.left;
+    dbg_irq_before.depth   = dbg_irq.depth;
+    dbg_irq_before.pc      = dbg_irq.pc;
+    dbg_irq_before.lr      = dbg_irq.lr;
+    dbg_irq.depth          = 0;
+}
 
 static struct {
     uint32_t keys_sent, keys_lost, rx_frames, rx_junk, max_loop_ms;
@@ -139,6 +155,7 @@ static void capture_main_stack(void) {
 
 static void capture(const uint32_t *frame) {
     memset(&dbg.crash, 0, sizeof(dbg.crash));
+    dbg.crash.in_interrupt = __get_IPSR();
     if (frame) {
         dbg.crash.lr           = frame[5];
         dbg.crash.pc           = frame[6];
@@ -175,6 +192,21 @@ __attribute__((used)) static void dbg_fault_c(const uint32_t *frame) {
 
 FRAME_HANDLER(Vector40, dbg_wwdg_c) // IRQ 0, WWDG
 FRAME_HANDLER(HardFault_Handler, dbg_fault_c)
+FRAME_HANDLER(NMI_Handler, dbg_fault_c)
+
+// Reached by a call from the default handlers, so there is no stack frame to look at.
+void _unhandled_exception(void) {
+    dbg_fault_c(NULL);
+}
+
+/* Bytes of a stack that were never used. The startup code fills both with this pattern. */
+static uint32_t stack_free(const uint32_t *base, const uint32_t *end) {
+    const uint32_t *p = base;
+    while (p < end && *p == 0x55555555) {
+        p++;
+    }
+    return (uint32_t)(p - base) * sizeof(uint32_t);
+}
 
 void dbg_wwdg_arm(void) {
     WWDG->SR = 0;
@@ -327,6 +359,30 @@ void dbg_radio_rx_junk(uint8_t byte) {
 
 /* ---- Setup and main loop ---- */
 
+enum { TEST_NEVER = 0, TEST_RUNNING, TEST_PASSED, TEST_FAILED };
+
+/* Once per power-up: let the watchdog expire on purpose, to know whether its interrupt gets to
+ * note the location on this chip. Without that, "no location" says nothing. Takes 22 ms. */
+static void test_capture(void) {
+    dbg.capture_test = TEST_RUNNING;
+    chSysLock();
+    rccEnableAPB2(RCC_APB2ENR_WWDGEN);
+    WWDG->CFR = WWDG_CFR_WDGTB | WWDG_CFR_W;
+    WWDG->CR  = WWDG_CR_WDGA | WWDG_CR_T;
+    dbg_wwdg_arm();
+    for (volatile uint32_t i = 0; i < 4000000; i++) { // about half a second, in case there is no reset
+    }
+    dbg.capture_test = TEST_FAILED;
+    chSysUnlock();
+}
+
+static void log_trail(uint32_t alive_ms) {
+    volatile dbg_irq_t *irq = &dbg_irq_before;
+
+    dbg_log("last seen at %lu.%03lu s: thread pc=%08lx lr=%08lx", (unsigned long)(alive_ms / 1000), (unsigned long)(alive_ms % 1000), (unsigned long)irq->pc, (unsigned long)irq->lr);
+    dbg_log("last interrupt in=%ld out=%ld, still running: %ld (-1 = tick, 0 = watchdog, 32 = radio)", (long)irq->entered - 16, (long)irq->left - 16, (long)irq->depth);
+}
+
 static void log_crash(void) {
     dbg_crash_t *c = &dbg.crash;
 
@@ -347,8 +403,18 @@ void dbg_init(uint32_t boot_reason, uint32_t reset_flags) {
         memset(&dbg, 0, sizeof(dbg));
         dbg.magic = DBG_MAGIC;
     }
+    uint32_t alive_ms = dbg.alive_ms;
+
+    if (dbg.capture_test == TEST_NEVER) {
+        test_capture();
+    }
     dbg.boots++;
     print_set_sendchar(dbg_putc);
+    if (dbg.capture_test == TEST_RUNNING) {
+        dbg.capture_test = (dbg.crash.valid == DBG_MAGIC) ? TEST_PASSED : TEST_FAILED;
+        dbg.crash.valid  = 0;
+        dbg_log("self-test: the watchdog %s note where the code was", dbg.capture_test == TEST_PASSED ? "can" : "can NOT");
+    }
 
     switch (boot_reason & 0xF) {
         case 0:
@@ -374,8 +440,9 @@ void dbg_init(uint32_t boot_reason, uint32_t reset_flags) {
         if (dbg.crash.valid == DBG_MAGIC) {
             log_crash();
         } else if ((boot_reason & 0xF) != 4) {
-            dbg_log("no location: all interrupts were off");
+            dbg_log("no location from the watchdog (self-test: %s)", dbg.capture_test == TEST_PASSED ? "works" : "doesn't work");
         }
+        log_trail(alive_ms);
         uint32_t kept_bytes = MIN(dbg.head, (uint32_t)DBG_SIZE);
         dbg.sent            = MIN(dbg.sent, dbg.head - MIN(kept_bytes, (uint32_t)DBG_REPLAY));
     }
@@ -406,6 +473,25 @@ static void log_changes(void) {
     if (md_uart_isr_stops() != last_stops) {
         last_stops = md_uart_isr_stops();
         dbg_log("RADIO LINE STUCK: receiver paused %lu times", (unsigned long)last_stops);
+    }
+}
+
+static void log_stacks(void) {
+    extern uint32_t __process_stack_base__, __process_stack_end__, __main_stack_base__, __main_stack_end__;
+
+    static uint32_t timer = 0, last_main = UINT32_MAX, last_irq = UINT32_MAX;
+
+    if (timer_elapsed32(timer) < 1000) {
+        return;
+    }
+    timer = timer_read32();
+
+    uint32_t main = stack_free(&__process_stack_base__, &__process_stack_end__);
+    uint32_t irq  = stack_free(&__main_stack_base__, &__main_stack_end__);
+    if (main < last_main || irq < last_irq) {
+        last_main = main;
+        last_irq  = irq;
+        dbg_log("stack never used: main loop %lu bytes, interrupts %lu bytes", (unsigned long)main, (unsigned long)irq);
     }
 }
 
@@ -468,7 +554,10 @@ void dbg_task(void) {
     }
     last_loop = timer_read32();
 
+    dbg.alive_ms = last_loop;
+
     log_changes();
+    log_stacks();
     log_alive();
     flush_usb();
 }
