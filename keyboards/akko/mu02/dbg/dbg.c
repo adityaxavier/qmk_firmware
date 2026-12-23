@@ -443,7 +443,7 @@ static void flush_usb(void) {
     if (!dbg.output) {
         // Fits one packet, and waits in the endpoint until somebody reads.
         if (!hinted) {
-            strcpy((char *)packet, "Log off. Fn+RShift+D starts it\n");
+            strcpy((char *)packet, "Log is off. Fn+D starts it\n");
             hinted = usb_endpoint_in_send(endpoint, packet, sizeof(packet), TIME_IMMEDIATE, false);
         }
         return;

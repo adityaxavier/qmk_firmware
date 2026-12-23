@@ -75,7 +75,7 @@ The `debug` keymap is the `via` keymap plus a log on an extra USB channel (QMK's
 
 The log is always recorded in RAM (the last 4 KB, kept across a reset), but only sent over USB while that is switched on:
 
-* `Fn` + `Right Shift` + `D` switches it on (two cyan flashes) or off (one white flash). It is off by default. The setting survives sleep and freezes, but not disconnecting the battery.
+* `Fn` + `D` switches it on (two cyan flashes) or off (one white flash). It is off by default. The setting survives sleep and freezes, but not disconnecting the battery.
 * While it is on, USB stays connected in the Bluetooth modes. While it is off, USB behaves as in the other builds.
 * On the Mac, run `swift dbg/mu02-log.swift` (or `qmk console`). It shows what was recorded earlier first, then new lines, saves them to a file and reconnects by itself. The number in brackets is the time since the keyboard last started, which is the one to go by for earlier lines.
 

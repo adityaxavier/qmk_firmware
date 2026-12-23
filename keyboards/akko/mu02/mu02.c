@@ -543,6 +543,13 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
         return false;
     }
 #endif
+#ifdef MU02_DEBUG_LOG
+    /* Fn+D also has to work with a keymap that VIA stored under an earlier build: it only goes
+     * back to the built-in one when the build date changes. D is transparent there. */
+    if (record->event.pressed && keycode == KC_D && (layer_state_is(_FL) || layer_state_is(_MFL))) {
+        keycode = KC_DBG;
+    }
+#endif
     switch (keycode) {
         case QK_BOOT: {
             if (record->event.pressed) {
