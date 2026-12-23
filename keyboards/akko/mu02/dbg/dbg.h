@@ -12,7 +12,7 @@
 #include <stdbool.h>
 
 #ifdef MU02_DEBUG_LOG
-void dbg_init(uint32_t boot_reason);
+void dbg_init(uint32_t boot_reason, uint32_t reset_flags);
 void dbg_task(void);
 void dbg_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void dbg_radio_tx(const uint8_t *data, uint32_t len);
@@ -23,7 +23,7 @@ void dbg_wake(void);
 void dbg_hang(void);
 void dbg_wwdg_arm(void);
 #else
-static inline void dbg_init(uint32_t boot_reason) {}
+static inline void dbg_init(uint32_t boot_reason, uint32_t reset_flags) {}
 static inline void dbg_task(void) {}
 static inline void dbg_radio_tx(const uint8_t *data, uint32_t len) {}
 static inline void dbg_radio_tx_result(const uint8_t *data, bool acked, uint32_t tries) {}

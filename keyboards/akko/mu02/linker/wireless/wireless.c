@@ -76,9 +76,12 @@ bool wireless_link_is_restarting(void) {
 }
 
 /* The radio keeps running while the MCU resets, so it can already be connected and have
- * nothing new to report. Without a state from it no key would be sent. */
+ * nothing new to report. Without a state from it no key would be sent. If it does say that it
+ * is disconnected or reconnecting, leave it alone: after a long sleep the host needs more than
+ * a couple of seconds to come back, and a restart would abort that. */
 void wireless_link_check_after_boot(void) {
     link_boot_check = true;
+    md_link_forget();
     link_since      = sync_timer_read32();
 }
 
@@ -108,7 +111,7 @@ static void wireless_link_task(void) {
     bool up = (*md_getp_state() == MD_STATE_CONNECTED);
 
     if (link_boot_check) {
-        if (up) {
+        if (up || md_link_is_reported()) {
             link_boot_check = false;
         } else if (sync_timer_elapsed32(link_since) >= WLS_LINK_BOOT_TIMEOUT) {
             link_boot_check = false;

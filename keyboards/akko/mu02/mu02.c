@@ -55,6 +55,7 @@ void rgb_blink_dir(void);
 void mu02_hang_guard_start(void);
 static void mu02_show_recovery(void);
 static uint32_t mu02_boot_reason;
+static uint32_t mu02_reset_flags;
 void hs_reset_settings(void);
 void rgb_matrix_hs_indicator(void);
 void rgb_matrix_hs_indicator_set(uint8_t index, RGB rgb, uint32_t interval, uint8_t times);
@@ -140,7 +141,7 @@ void keyboard_post_init_kb(void) {
     debug_enable = true;
 #endif
 
-    dbg_init(mu02_boot_reason);
+    dbg_init(mu02_boot_reason, mu02_reset_flags);
     eeconfig_confinfo_init();
     mu02_apply_sleep_timeout();
     mu02_hang_guard_start();
@@ -1024,8 +1025,7 @@ static void mu02_housekeeping(void) { // loop
  *   after the system tick stops. That covers what the timer can't: interrupts left masked, or
  *   an interrupt handler that never returns. A user's board froze like that (lights stuck on
  *   one frame, no keys, BLE link up) and the timer alone didn't recover it.
- * The hardware watchdog runs off the peripheral clock, which is stopped in STOP mode. Its
- * clock is also gated right before, see lpwr_stop_hook_pre(). */
+ * The hardware watchdog is switched off right before STOP mode, see lpwr_stop_hook_pre(). */
 #ifndef MU02_HANG_RESET_MS
 #    define MU02_HANG_RESET_MS 5000
 #endif
@@ -1039,9 +1039,11 @@ enum mu02_boot_reason {
     BOOT_WAKE     = 0x5AA1,
     BOOT_HANG     = 0x5AA2,
     BOOT_FAULT    = 0x5AA3,
+    BOOT_ASLEEP   = 0x5AA4, // something reset the MCU during sleep, before the wake-up code ran
 };
 
 static uint32_t mu02_boot_reason; // BOOT_POWER_UP until keyboard_pre_init_kb()
+static uint32_t mu02_reset_flags; // what the hardware says caused the reset (RCC_RSTSTAT)
 
 static void mu02_reset(uint32_t reason) {
     PWR->GPREG0 = reason;
@@ -1055,9 +1057,12 @@ bool shutdown_kb(bool jump_to_bootloader) {
 }
 
 void keyboard_pre_init_kb(void) {
+    mu02_reset_flags = RCC->RSTSTAT;
+    RCC->CLRRSTSTAT  = RCC_CLRRSTSTAT_CLR;
+    RCC->CLRRSTSTAT  = 0;
     mu02_boot_reason = PWR->GPREG0;
     PWR->GPREG0      = BOOT_POWER_UP;
-    if (mu02_boot_reason < BOOT_RUNNING || mu02_boot_reason > BOOT_FAULT) {
+    if (mu02_boot_reason < BOOT_RUNNING || mu02_boot_reason > BOOT_ASLEEP) {
         mu02_boot_reason = BOOT_POWER_UP;
     }
     keyboard_pre_init_user();
@@ -1091,7 +1096,7 @@ void lpwr_wakeup_reset(void) {
 /* Esc can be the key that woke the board, or be held while a hung board recovers. Only treat
  * it as "enter the bootloader and clear settings" on a real power-up. */
 bool bootmagic_should_reset(void) {
-    bool power_up = (mu02_boot_reason == BOOT_POWER_UP) && !(RCC->RSTSTAT & RCC_RSTSTAT_SFTRSTF);
+    bool power_up = (mu02_boot_reason == BOOT_POWER_UP) && !(mu02_reset_flags & RCC_RSTSTAT_SFTRSTF);
 
     return power_up && (matrix_get_row(BOOTMAGIC_ROW) & ((matrix_row_t)1 << BOOTMAGIC_COLUMN));
 }
@@ -1131,8 +1136,10 @@ void mu02_hang_guard_start(void) {
 void mu02_hang_guard_stop(void) {
     chVTReset(&mu02_hang_vt);
     chSysLock();
-    WWDG->CR = MU02_WWDG_RELOAD;
+    // Once enabled, only a peripheral reset really stops the watchdog.
+    rccResetAPB2(RCC_APB2RSTR_WWDGRST);
     rccDisableAPB2(RCC_APB2ENR_WWDGEN);
+    PWR->GPREG0 = BOOT_ASLEEP;
     chSysUnlock();
 }
 

@@ -20,6 +20,7 @@
 #define DBG_REPLAY 2048      // resent after a freeze, in case the Mac missed it
 #define DBG_BACKTRACE 10
 #define DBG_ALIVE_MS 10000
+#define DBG_ALIVE_UNREAD_MS (10 * 60 * 1000) // don't push older lines out of the log
 #define DBG_USB_SETTLE_MS 3000
 
 extern usb_endpoint_in_t usb_endpoints_in[USB_ENDPOINT_IN_COUNT];
@@ -305,7 +306,7 @@ static void log_crash(void) {
     }
 }
 
-void dbg_init(uint32_t boot_reason) {
+void dbg_init(uint32_t boot_reason, uint32_t reset_flags) {
     bool kept = (dbg.magic == DBG_MAGIC) && (dbg.head - dbg.sent <= DBG_SIZE);
 
     if (!kept) {
@@ -326,15 +327,19 @@ void dbg_init(uint32_t boot_reason) {
         case 2:
             dbg_log("=== BOOT after a FREEZE: main loop stuck");
             break;
+        case 4:
+            dbg_log("=== BOOT: reset while asleep, not by the wake-up code");
+            break;
         default:
             dbg_log("=== BOOT after a FREEZE: processor fault");
             break;
     }
+    dbg_log("reset flags %02lx (1 = low power, 2 = watchdog, 8 = software, 10 = power, 20 = pin)", (unsigned long)reset_flags);
 
     if (boot_reason && (boot_reason & 0xF) != 1) {
         if (dbg.crash.valid == DBG_MAGIC) {
             log_crash();
-        } else {
+        } else if ((boot_reason & 0xF) != 4) {
             dbg_log("no location: all interrupts were off");
         }
         uint32_t kept_bytes = MIN(dbg.head, (uint32_t)DBG_SIZE);
@@ -372,8 +377,9 @@ static void log_changes(void) {
 
 static void log_alive(void) {
     static uint32_t timer = 0;
+    bool            read  = (USB_DRIVER.state == USB_ACTIVE) && (dbg.sent == dbg.head);
 
-    if (timer_elapsed32(timer) < DBG_ALIVE_MS) {
+    if (timer_elapsed32(timer) < (read ? DBG_ALIVE_MS : DBG_ALIVE_UNREAD_MS)) {
         return;
     }
     timer = timer_read32();
