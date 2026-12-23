@@ -322,7 +322,7 @@ void dbg_init(uint32_t boot_reason, uint32_t reset_flags) {
             break;
         case 1:
             dbg_log("=== BOOT: woken from sleep, lines=%05lx irqs=%08lx %08lx", (unsigned long)dbg.wake_lines, (unsigned long)dbg.wake_irqs[0], (unsigned long)dbg.wake_irqs[1]);
-            dbg_log("(lines: 1f or 2000 = a key, 40 = knob, 80 = cable)");
+            dbg_log("(irqs: 000007c0 or 00000000 00000002 = a key, 00010000 = knob or cable)");
             break;
         case 2:
             dbg_log("=== BOOT after a FREEZE: main loop stuck");

@@ -184,7 +184,7 @@ void keyboard_post_init_kb(void) {
 #ifdef WIRELESS_ENABLE
     wireless_init();
 #    if (!(defined(HS_BT_DEF_PIN) && defined(HS_2G4_DEF_PIN)))
-    wireless_devs_change(!confinfo.devs, confinfo.devs, false);
+    wireless_devs_init(confinfo.devs);
 #    endif
     post_init_timer = timer_read32();
 #endif
@@ -304,8 +304,8 @@ uint32_t wls_process_long_press(uint32_t trigger_time, void *cb_arg) {
     return 0;
 }
 
-/* Fn+E/R/T for the slot already in use. One tap only selects it again (and blinks), which
- * leaves a working link alone. If the link is down, or on a second tap within 2 s, restart
+/* Fn+E/R/T for the slot already in use. One tap only blinks, which leaves a working link
+ * alone. If the link is down, or on a second tap within 2 s, restart
  * the radio: the firmware can think it is connected when it isn't. */
 static void mu02_reselect_bt(void) {
     static uint32_t last_tap = 0;

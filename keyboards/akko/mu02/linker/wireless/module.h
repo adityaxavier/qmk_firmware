@@ -122,7 +122,7 @@ uint8_t md_get_version(void);
 bool md_bat_is_valid(void);
 bool md_take_report_lost(void);
 uint8_t *md_getp_state(void);
-bool md_link_is_reported(void); // the module has sent a link state since md_link_forget()
+bool md_link_is_reconnecting(void); // the module says it is looking for its host
 void md_link_forget(void);
 uint8_t *md_getp_bat(void);
 uint8_t *md_getp_indicator(void);

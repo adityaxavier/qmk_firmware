@@ -61,7 +61,8 @@ The same settings are on VIA custom channel 0 for other tools:
 ## Bluetooth
 
 * `Fn` + `E` / `R` / `T`: Bluetooth 1 / 2 / 3. Hold for 3 seconds to pair. Double-tap the slot already in use to restart the radio and reconnect; a single tap is enough if the link is down.
-* If the link stays down for 30 seconds while the keyboard is awake, the firmware restarts the radio once by itself.
+* The radio stops looking for the host when the slot in use is selected again, so the firmware selects it once and doesn't touch it while it reconnects. If it isn't reconnecting, typing restarts it.
+* If the link stays down for 30 seconds while the keyboard is awake (2 minutes while it is reconnecting), the firmware restarts the radio once by itself.
 * Waking from sleep restarts the keyboard's main chip, so the first key press may only wake it.
 
 ## Freeze recovery

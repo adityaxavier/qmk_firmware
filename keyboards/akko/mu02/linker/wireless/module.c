@@ -78,7 +78,7 @@ static uint8_t md_rev_payload[MD_SEND_PKT_PAYLOAD_MAX] = {0};
 static uint8_t md_raw_payload[MD_RAW_SIZE]             = {0};
 
 static bool md_bat_valid = false;
-static bool md_link_reported = false;
+static bool md_link_reconnecting = false;
 // Set when a key report never reached the module (queue full, or dropped after
 // MD_SEND_PKT_RETRY). A lost key-up leaves the key held on the host, which then
 // auto-repeats it, so wireless_task() re-sends the current state when this is set.
@@ -240,12 +240,15 @@ static void md_receive_msg_task(void) {
                 } break;
                 case MD_REV_CMD_DEVCTRL: {
                     switch (md_rev_payload[1]) {
+                        case MD_REV_CMD_DEVCTRL_RECONNECT: {
+                            md_link_reconnecting = true;
+                        } break;
                         case MD_REV_CMD_DEVCTRL_PAIRING:
                         case MD_REV_CMD_DEVCTRL_CONNECTED:
                         case MD_REV_CMD_DEVCTRL_DISCONNECTED:
-                        case MD_REV_CMD_DEVCTRL_RECONNECT:
+                        case MD_REV_CMD_DEVCTRL_DONE:
                         case MD_REV_CMD_DEVCTRL_REJECT: {
-                            md_link_reported = true;
+                            md_link_reconnecting = false;
                         } break;
                         default:
                             break;
@@ -351,12 +354,12 @@ void md_main_task(void) {
     md_receive_msg_task();
 }
 
-bool md_link_is_reported(void) {
-    return md_link_reported;
+bool md_link_is_reconnecting(void) {
+    return md_link_reconnecting;
 }
 
 void md_link_forget(void) {
-    md_link_reported = false;
+    md_link_reconnecting = false;
 }
 
 uint8_t *md_getp_state(void) {
