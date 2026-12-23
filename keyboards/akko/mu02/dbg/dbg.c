@@ -424,18 +424,31 @@ static void log_alive(void) {
 
 static void flush_usb(void) {
     static uint32_t active_since = 0;
+    static bool     hinted       = false;
     uint8_t         packet[CONSOLE_EPSIZE] = {0};
     usb_endpoint_in_t *endpoint = &usb_endpoints_in[USB_ENDPOINT_IN_CONSOLE];
 
-    if (!dbg.output || USB_DRIVER.state != USB_ACTIVE) {
+    if (USB_DRIVER.state != USB_ACTIVE) {
         active_since = 0;
+        hinted       = false;
         return;
     }
     if (!active_since) {
         active_since = timer_read32() | 1;
     }
     // Give the reader on the Mac time to open the device again, and never wait for it.
-    if (dbg.sent == dbg.head || timer_elapsed32(active_since) < DBG_USB_SETTLE_MS || !usb_endpoint_in_is_inactive(endpoint)) {
+    if (timer_elapsed32(active_since) < DBG_USB_SETTLE_MS || !usb_endpoint_in_is_inactive(endpoint)) {
+        return;
+    }
+    if (!dbg.output) {
+        // Fits one packet, and waits in the endpoint until somebody reads.
+        if (!hinted) {
+            strcpy((char *)packet, "Log off. Fn+RShift+D starts it\n");
+            hinted = usb_endpoint_in_send(endpoint, packet, sizeof(packet), TIME_IMMEDIATE, false);
+        }
+        return;
+    }
+    if (dbg.sent == dbg.head) {
         return;
     }
     uint32_t n = MIN(dbg.head - dbg.sent, (uint32_t)sizeof(packet));

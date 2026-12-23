@@ -1081,7 +1081,8 @@ void keyboard_pre_init_kb(void) {
 static void mu02_show_recovery(void) {
     switch (mu02_boot_reason) {
         case BOOT_RUNNING:
-            rgb_matrix_hs_indicator_set(0xFF, (RGB){0x6E, 0x00, 0x00}, 250, 3); // red
+            // Not 0x6E: nkr_indicators_hook() starts that colour again each time it ends.
+            rgb_matrix_hs_indicator_set(0xFF, (RGB){0x70, 0x00, 0x00}, 250, 3); // red
             break;
         case BOOT_HANG:
             rgb_matrix_hs_indicator_set(0xFF, (RGB){0x6E, 0x00, 0x6E}, 250, 3); // purple
