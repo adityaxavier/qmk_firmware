@@ -225,11 +225,10 @@ void suspend_wakeup_init_kb(void) {
     if (rgb_matrix_get_val() != 0) gpio_write_pin_high(LED_POWER_EN_PIN);
 #    endif
 
-#    ifdef KEEP_USB_CONNECTION_IN_WIRELESS_MODE
-    // USB also wakes up in wireless mode then, which is no reason to touch the radio.
-    if (get_transport() == TRANSPORT_USB)
-#    endif
+    // With USB kept on in wireless mode it also wakes up there: no reason to touch the radio.
+    if (get_transport() == TRANSPORT_USB || !usb_stays_connected()) {
         wireless_devs_change(wireless_get_current_devs(), wireless_get_current_devs(), false);
+    }
     suspend_wakeup_init_user();
     hs_rgb_blink_set_timer(timer_read32());
 }
@@ -554,6 +553,16 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
                 bootloader_jump();
             }
         } break;
+#ifdef MU02_DEBUG_LOG
+        case KC_DBG: {
+            if (record->event.pressed) {
+                bool on = dbg_toggle_output();
+                // Two cyan flashes = on, one white flash = off.
+                rgb_matrix_hs_indicator_set(0xFF, on ? (RGB){0x00, 0x50, 0x6E} : (RGB){0x40, 0x40, 0x40}, 250, on ? 2 : 1);
+            }
+            return false;
+        }
+#endif
         case NK_TOGG: {
             if (rgbrec_is_started()) {
 
@@ -1193,7 +1202,7 @@ static void mu02_usb_retry(void) {
     static uint32_t since   = 0;
     static uint32_t delay   = MU02_USB_RETRY_MIN_MS;
 
-    if (get_transport() != TRANSPORT_USB || !gpio_read_pin(HS_BAT_CABLE_PIN)) {
+    if ((get_transport() != TRANSPORT_USB && !usb_stays_connected()) || !gpio_read_pin(HS_BAT_CABLE_PIN)) {
         waiting = false;
         linked  = false;
         return;

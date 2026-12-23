@@ -174,12 +174,12 @@ extern void mu02_hang_guard_stop(void);
 void lpwr_stop_hook_pre(void) {
 
     dbg_log("power: stopping now");
-#ifdef KEEP_USB_CONNECTION_IN_WIRELESS_MODE
-    // USB is still running in this build, and its interrupts would end STOP right away.
-    usbStop(&USB_DRIVER);
-    usbDisconnectBus(&USB_DRIVER);
-    usb_power_disconnect();
-#endif
+    if (usb_stays_connected()) {
+        // USB is still running then, and its interrupts would end STOP right away.
+        usbStop(&USB_DRIVER);
+        usbDisconnectBus(&USB_DRIVER);
+        usb_power_disconnect();
+    }
 
     gpio_write_pin_low(LED_POWER_EN_PIN);
     gpio_write_pin_low(A9);

@@ -131,6 +131,11 @@
       "name": "RCtrl=Menu (hold 3s)",
       "title": "RCtrl=Menu (hold 3s)",
       "shortName": "HS_CT_A"
+    },
+    {
+      "name": "USB log on/off",
+      "title": "USB log on/off (debug build only)",
+      "shortName": "KC_DBG"
     }
   ],
   "matrix": {

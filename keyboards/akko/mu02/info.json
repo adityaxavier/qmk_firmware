@@ -74,6 +74,9 @@
         },
         {
             "key": "HS_CT_A"
+        },
+        {
+            "key": "KC_DBG"
         }
     ],
     "matrix_pins": {

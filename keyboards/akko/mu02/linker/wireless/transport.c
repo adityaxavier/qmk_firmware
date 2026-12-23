@@ -41,6 +41,11 @@ void usb_power_connect(void) {}
 void usb_power_disconnect(void) __attribute__((weak));
 void usb_power_disconnect(void) {}
 
+bool usb_stays_connected(void) __attribute__((weak));
+bool usb_stays_connected(void) {
+    return false;
+}
+
 void usb_transport_enable(bool enable) __attribute__((weak));
 void usb_transport_enable(bool enable) {
 
@@ -50,10 +55,10 @@ void usb_transport_enable(bool enable) {
 
             /* This flag is not set to 1 with probability after usb restart */
             last_suspend_state = true;
-#if !defined(KEEP_USB_CONNECTION_IN_WIRELESS_MODE)
-            usb_power_connect();
-            restart_usb_driver(&USBD1);
-#endif
+            if (!usb_stays_connected()) {
+                usb_power_connect();
+                restart_usb_driver(&USBD1);
+            }
             host_set_driver(&chibios_driver);
         }
     } else {
@@ -69,11 +74,11 @@ void usb_transport_enable(bool enable) {
             chibios_driver.send_nkro(&nkro);
         }
 
-#if !defined(KEEP_USB_CONNECTION_IN_WIRELESS_MODE)
-        usbStop(&USBD1);
-        usbDisconnectBus(&USBD1);
-        usb_power_disconnect();
-#endif
+        if (!usb_stays_connected()) {
+            usbStop(&USBD1);
+            usbDisconnectBus(&USBD1);
+            usb_power_disconnect();
+        }
     }
 }
 

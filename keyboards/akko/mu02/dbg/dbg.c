@@ -12,10 +12,11 @@
 #include "usb_endpoints.h"
 #include "wireless.h"
 #include "smsg.h"
+#include "transport.h"
 #include "uart_isr.h"
 #include "dbg.h"
 
-#define DBG_MAGIC 0x4D553032 // "MU02"
+#define DBG_MAGIC 0x4D553033 // change with the layout below
 #define DBG_SIZE 4096        // power of two
 #define DBG_REPLAY 2048      // resent after a freeze, in case the Mac missed it
 #define DBG_BACKTRACE 10
@@ -40,6 +41,7 @@ static struct {
     uint32_t    boots;
     uint32_t    head; // total bytes written
     uint32_t    sent; // total bytes sent to USB
+    uint32_t    output; // send the log over USB, and keep USB on in the wireless modes for that
     uint32_t    wake_lines;
     uint32_t    wake_irqs[2];
     dbg_crash_t crash;
@@ -79,6 +81,31 @@ void dbg_log(const char *fmt, ...) {
 static int8_t dbg_putc(uint8_t c) {
     dbg_write((const char *)&c, 1);
     return 0;
+}
+
+/* The switch lives in the same RAM as the log: it survives sleep and freezes, and is off again
+ * once the battery has been disconnected. */
+bool usb_stays_connected(void) {
+    return dbg.magic == DBG_MAGIC && dbg.output;
+}
+
+bool dbg_toggle_output(void) {
+    extern bool last_suspend_state;
+
+    dbg.output = !dbg.output;
+    dbg_log("log over USB: %s", dbg.output ? "on" : "off");
+    if (get_transport() != TRANSPORT_USB) {
+        if (dbg.output) {
+            last_suspend_state = true; // as in usb_transport_enable()
+            usb_power_connect();
+            restart_usb_driver(&USB_DRIVER);
+        } else {
+            usbStop(&USB_DRIVER);
+            usbDisconnectBus(&USB_DRIVER);
+            usb_power_disconnect();
+        }
+    }
+    return dbg.output;
 }
 
 /* ---- Where was it stuck? ---- */
@@ -249,7 +276,7 @@ void dbg_radio_tx_result(const uint8_t *data, bool acked, uint32_t tries) {
 }
 
 void dbg_radio_rx(const uint8_t *data, uint32_t len, bool checksum_ok) {
-    static uint8_t last_battery = 0xFF;
+    static uint8_t last_battery = 0xFF, last_level = 0xFF;
 
     count.rx_frames++;
     if (!checksum_ok) {
@@ -258,6 +285,13 @@ void dbg_radio_rx(const uint8_t *data, uint32_t len, bool checksum_ok) {
     }
     switch (data[0]) {
         case MD_REV_CMD_DEVCTRL:
+            // Comes with every battery reading.
+            if (data[1] >= MD_REV_CMD_DEVCTRL_BAT_LOW && data[1] <= MD_REV_CMD_DEVCTRL_BAT_NORMAL) {
+                if (data[1] == last_level) {
+                    break;
+                }
+                last_level = data[1];
+            }
             dbg_log("from radio: %02X %02X %s", data[0], data[1], radio_status(data[1]));
             break;
         case MD_REV_CMD_BATVOL:
@@ -377,7 +411,7 @@ static void log_changes(void) {
 
 static void log_alive(void) {
     static uint32_t timer = 0;
-    bool            read  = (USB_DRIVER.state == USB_ACTIVE) && (dbg.sent == dbg.head);
+    bool            read  = dbg.output && (USB_DRIVER.state == USB_ACTIVE) && (dbg.sent == dbg.head);
 
     if (timer_elapsed32(timer) < (read ? DBG_ALIVE_MS : DBG_ALIVE_UNREAD_MS)) {
         return;
@@ -393,7 +427,7 @@ static void flush_usb(void) {
     uint8_t         packet[CONSOLE_EPSIZE] = {0};
     usb_endpoint_in_t *endpoint = &usb_endpoints_in[USB_ENDPOINT_IN_CONSOLE];
 
-    if (USB_DRIVER.state != USB_ACTIVE) {
+    if (!dbg.output || USB_DRIVER.state != USB_ACTIVE) {
         active_since = 0;
         return;
     }

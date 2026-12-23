@@ -71,9 +71,12 @@ If the firmware freezes it resets itself. The whole board then flashes three tim
 
 ## Debug log
 
-The `debug` keymap is the `via` keymap plus a log on an extra USB channel (QMK's HID console). It records radio commands and replies, link and mode changes, sleep and wake-up, and where the code was stuck before a freeze. USB stays connected in the Bluetooth modes, so keep the cable in while testing; there is no need to switch to USB mode.
+The `debug` keymap is the `via` keymap plus a log on an extra USB channel (QMK's HID console). It records radio commands and replies, link and mode changes, sleep and wake-up, and where the code was stuck before a freeze.
 
-1. Build and flash `akko/mu02/iso:debug` like the other keymaps.
-2. On the Mac: `swift dbg/mu02-log.swift` (or `qmk console`). It also saves the log to a file and reconnects by itself.
+The log is always recorded in RAM (the last 4 KB, kept across a reset), but only sent over USB while that is switched on:
 
-The log is kept in RAM (4 KB), including across a reset, and is sent once the reader is connected. Which keys are pressed is never logged, only how many reports were sent. Resolve the addresses after a freeze with `arm-none-eabi-addr2line -pfiae akko_mu02_iso_debug.elf <address>`, using the ELF of the same build.
+* `Fn` + `Right Shift` + `D` switches it on (two cyan flashes) or off (one white flash). It is off by default. The setting survives sleep and freezes, but not disconnecting the battery.
+* While it is on, USB stays connected in the Bluetooth modes. While it is off, USB behaves as in the other builds.
+* On the Mac, run `swift dbg/mu02-log.swift` (or `qmk console`). It shows what was recorded earlier first, then new lines, saves them to a file and reconnects by itself. The number in brackets is the time since the keyboard last started, which is the one to go by for earlier lines.
+
+Which keys are pressed is never logged, only how many reports were sent. Resolve the addresses after a freeze with `arm-none-eabi-addr2line -pfiae akko_mu02_iso_debug.elf <address>`, using the ELF of the same build.

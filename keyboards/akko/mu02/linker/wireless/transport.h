@@ -13,6 +13,7 @@ void wls_transport_enable(bool enable);
 void usb_transport_enable(bool enable);
 void set_transport(transport_t new_transport);
 transport_t get_transport(void);
+bool usb_stays_connected(void); // also in the wireless modes; off unless overridden
 void usb_power_connect(void);
 void usb_power_disconnect(void);
 void usb_remote_wakeup(void);
