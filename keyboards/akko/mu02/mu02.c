@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include QMK_KEYBOARD_H
+#ifdef BOOTMAGIC_ENABLE
+#    include "bootmagic.h"
+#endif
 #include "wls/wls.h"
 #include "rgb_record/rgb_record.h"
+#include "dbg/dbg.h"
 
 #ifdef WIRELESS_ENABLE
 #    include "wireless.h"
@@ -49,6 +53,9 @@ hs_rgb_indicator_t hs_rgb_bat[HS_RGB_BAT_COUNT];
 
 void rgb_blink_dir(void);
 void mu02_hang_guard_start(void);
+static void mu02_show_recovery(void);
+static uint32_t mu02_boot_reason;
+static uint32_t mu02_reset_flags;
 void hs_reset_settings(void);
 void rgb_matrix_hs_indicator(void);
 void rgb_matrix_hs_indicator_set(uint8_t index, RGB rgb, uint32_t interval, uint8_t times);
@@ -130,10 +137,11 @@ void eeconfig_confinfo_init(void) {
 
 void keyboard_post_init_kb(void) {
 
-#ifdef CONSOLE_ENABLE
+#if defined(CONSOLE_ENABLE) && !defined(MU02_DEBUG_LOG)
     debug_enable = true;
 #endif
 
+    dbg_init(mu02_boot_reason, mu02_reset_flags);
     eeconfig_confinfo_init();
     mu02_apply_sleep_timeout();
     mu02_hang_guard_start();
@@ -176,7 +184,7 @@ void keyboard_post_init_kb(void) {
 #ifdef WIRELESS_ENABLE
     wireless_init();
 #    if (!(defined(HS_BT_DEF_PIN) && defined(HS_2G4_DEF_PIN)))
-    wireless_devs_change(!confinfo.devs, confinfo.devs, false);
+    wireless_devs_init(confinfo.devs);
 #    endif
     post_init_timer = timer_read32();
 #endif
@@ -217,7 +225,10 @@ void suspend_wakeup_init_kb(void) {
     if (rgb_matrix_get_val() != 0) gpio_write_pin_high(LED_POWER_EN_PIN);
 #    endif
 
-    wireless_devs_change(wireless_get_current_devs(), wireless_get_current_devs(), false);
+    // With USB kept on in wireless mode it also wakes up there: no reason to touch the radio.
+    if (get_transport() == TRANSPORT_USB || !usb_stays_connected()) {
+        wireless_devs_change(wireless_get_current_devs(), wireless_get_current_devs(), false);
+    }
     suspend_wakeup_init_user();
     hs_rgb_blink_set_timer(timer_read32());
 }
@@ -240,6 +251,8 @@ void wireless_post_task(void) {
         md_send_devctrl(MD_SND_CMD_DEVCTRL_SLEEP_BT_EN);  // timeout 30min to sleep in bt mode, enable
         md_send_devctrl(MD_SND_CMD_DEVCTRL_SLEEP_2G4_EN); // timeout 30min to sleep in 2.4g mode, enable
         wireless_devs_change(!confinfo.devs, confinfo.devs, false);
+        wireless_link_check_after_boot();
+        mu02_show_recovery();
         post_init_timer = 0x00;
     }
 #    if defined(HS_BT_DEF_PIN) && defined(HS_2G4_DEF_PIN)
@@ -290,6 +303,25 @@ uint32_t wls_process_long_press(uint32_t trigger_time, void *cb_arg) {
     return 0;
 }
 
+/* Fn+E/R/T for the slot already in use. One tap only blinks, which leaves a working link
+ * alone. If the link is down, or on a second tap within 2 s, restart
+ * the radio: the firmware can think it is connected when it isn't. */
+static void mu02_reselect_bt(void) {
+    static uint32_t last_tap = 0;
+    uint8_t         devs     = wireless_get_current_devs();
+
+    if (devs < DEVS_BT1 || devs > DEVS_BT5) {
+        return;
+    }
+    if (*md_getp_state() != MD_STATE_CONNECTED || (last_tap && timer_elapsed32(last_tap) < 2000)) {
+        last_tap = 0;
+        wireless_link_restart();
+    } else {
+        last_tap = timer_read32();
+        wireless_devs_change(devs, devs, false);
+    }
+}
+
 bool process_record_wls(uint16_t keycode, keyrecord_t *record) {
     static uint16_t keycode_shadow                     = 0x00;
     static deferred_token wls_process_long_press_token = INVALID_DEFERRED_TOKEN;
@@ -305,6 +337,8 @@ bool process_record_wls(uint16_t keycode, keyrecord_t *record) {
             if (record->event.pressed) {                                                                                       \
                 if (wireless_get_current_devs() != wls_dev)                                                                    \
                     wireless_devs_change(wireless_get_current_devs(), wls_dev, false);                                         \
+                else                                                                                                           \
+                    mu02_reselect_bt();                                                                                        \
                 if (wls_process_long_press_token == INVALID_DEFERRED_TOKEN) {                                                  \
                     wls_process_long_press_token = defer_exec(WLS_KEYCODE_PAIR_TIME, wls_process_long_press, &keycode_shadow); \
                 }                                                                                                              \
@@ -509,15 +543,33 @@ bool process_record_kb(uint16_t keycode, keyrecord_t *record) {
         return false;
     }
 #endif
+#ifdef MU02_DEBUG_LOG
+    /* Fn+D also has to work with a keymap that VIA stored under an earlier build: it only goes
+     * back to the built-in one when the build date changes. D is transparent there. */
+    if (record->event.pressed && keycode == KC_D && (layer_state_is(_FL) || layer_state_is(_MFL))) {
+        keycode = KC_DBG;
+    }
+#endif
     switch (keycode) {
         case QK_BOOT: {
             if (record->event.pressed) {
                 dprintf("into boot!!!\r\n");
                 // The vendor code called eeconfig_disable() here, wiping every setting
                 // (key remaps, lighting, sleep) whenever Fn+RShift+Esc was used.
+                PWR->GPREG0 = 0; // a requested reset, not a recovery
                 bootloader_jump();
             }
         } break;
+#ifdef MU02_DEBUG_LOG
+        case KC_DBG: {
+            if (record->event.pressed) {
+                bool on = dbg_toggle_output();
+                // Two cyan flashes = on, one white flash = off.
+                rgb_matrix_hs_indicator_set(0xFF, on ? (RGB){0x00, 0x50, 0x6E} : (RGB){0x40, 0x40, 0x40}, 250, on ? 2 : 1);
+            }
+            return false;
+        }
+#endif
         case NK_TOGG: {
             if (rgbrec_is_started()) {
 
@@ -982,13 +1034,89 @@ static void mu02_housekeeping(void) { // loop
     }
 }
 
-/* Hang recovery. A user saw the board lock up while awake (lights frozen on one frame,
- * no keys, BLE link still up) until the battery was pulled. A ChibiOS virtual timer checks
- * that the main loop is still running and resets the MCU if it has been stuck for
- * MU02_HANG_RESET_MS; a hard fault resets too instead of spinning forever. The timer is
- * stopped around STOP mode (see wls.c) so it can neither wake nor reset a sleeping board. */
+/* Hang recovery, in two layers:
+ * - A ChibiOS virtual timer resets the MCU when the main loop hasn't run for
+ *   MU02_HANG_RESET_MS.
+ * - The same timer feeds the hardware window watchdog, which resets the MCU about 20 ms
+ *   after the system tick stops. That covers what the timer can't: interrupts left masked, or
+ *   an interrupt handler that never returns. A user's board froze like that (lights stuck on
+ *   one frame, no keys, BLE link up) and the timer alone didn't recover it.
+ * The hardware watchdog is switched off right before STOP mode, see lpwr_stop_hook_pre(). */
 #ifndef MU02_HANG_RESET_MS
 #    define MU02_HANG_RESET_MS 5000
+#endif
+#define MU02_WWDG_FEED_MS 2
+#define MU02_WWDG_RELOAD (WWDG_CR_WDGA | WWDG_CR_T) // longest period
+
+/* Why the MCU was reset. The register survives a reset, not a power cycle. */
+enum mu02_boot_reason {
+    BOOT_POWER_UP = 0,
+    BOOT_RUNNING  = 0x5AA0, // was running normally: the hardware watchdog fired
+    BOOT_WAKE     = 0x5AA1,
+    BOOT_HANG     = 0x5AA2,
+    BOOT_FAULT    = 0x5AA3,
+    BOOT_ASLEEP   = 0x5AA4, // something reset the MCU during sleep, before the wake-up code ran
+};
+
+static uint32_t mu02_boot_reason; // BOOT_POWER_UP until keyboard_pre_init_kb()
+static uint32_t mu02_reset_flags; // what the hardware says caused the reset (RCC_RSTSTAT)
+
+static void mu02_reset(uint32_t reason) {
+    PWR->GPREG0 = reason;
+    NVIC_SystemReset();
+}
+
+// A reset that was asked for (reboot or bootloader key, VIA) is not a recovery.
+bool shutdown_kb(bool jump_to_bootloader) {
+    PWR->GPREG0 = BOOT_POWER_UP;
+    return shutdown_user(jump_to_bootloader);
+}
+
+void keyboard_pre_init_kb(void) {
+    mu02_reset_flags = RCC->RSTSTAT;
+    RCC->CLRRSTSTAT  = RCC_CLRRSTSTAT_CLR;
+    RCC->CLRRSTSTAT  = 0;
+    mu02_boot_reason = PWR->GPREG0;
+    PWR->GPREG0      = BOOT_POWER_UP;
+    if (mu02_boot_reason < BOOT_RUNNING || mu02_boot_reason > BOOT_ASLEEP) {
+        mu02_boot_reason = BOOT_POWER_UP;
+    }
+    keyboard_pre_init_user();
+}
+
+/* Flash the board once after a recovery, so a freeze can be told apart from a normal wake. */
+static void mu02_show_recovery(void) {
+    switch (mu02_boot_reason) {
+        case BOOT_RUNNING:
+            // Not 0x6E: nkr_indicators_hook() starts that colour again each time it ends.
+            rgb_matrix_hs_indicator_set(0xFF, (RGB){0x70, 0x00, 0x00}, 250, 3); // red
+            break;
+        case BOOT_HANG:
+            rgb_matrix_hs_indicator_set(0xFF, (RGB){0x6E, 0x00, 0x6E}, 250, 3); // purple
+            break;
+        case BOOT_FAULT:
+            rgb_matrix_hs_indicator_set(0xFF, (RGB){0x6E, 0x6E, 0x00}, 250, 3); // yellow
+            break;
+        default:
+            break;
+    }
+}
+
+#ifdef WIRELESS_ENABLE
+void lpwr_wakeup_reset(void) {
+    dbg_wake();
+    mu02_reset(BOOT_WAKE);
+}
+#endif
+
+#ifdef BOOTMAGIC_ENABLE
+/* Esc can be the key that woke the board, or be held while a hung board recovers. Only treat
+ * it as "enter the bootloader and clear settings" on a real power-up. */
+bool bootmagic_should_reset(void) {
+    bool power_up = (mu02_boot_reason == BOOT_POWER_UP) && !(mu02_reset_flags & RCC_RSTSTAT_SFTRSTF);
+
+    return power_up && (matrix_get_row(BOOTMAGIC_ROW) & ((matrix_row_t)1 << BOOTMAGIC_COLUMN));
+}
 #endif
 
 static virtual_timer_t mu02_hang_vt;
@@ -998,8 +1126,10 @@ static void mu02_hang_check(virtual_timer_t *vtp, void *p) {
     (void)vtp;
     (void)p;
     if (chVTTimeElapsedSinceX(mu02_heartbeat) > TIME_MS2I(MU02_HANG_RESET_MS)) {
-        NVIC_SystemReset();
+        dbg_hang();
+        mu02_reset(BOOT_HANG);
     }
+    WWDG->CR = MU02_WWDG_RELOAD;
 }
 
 void mu02_hang_guard_start(void) {
@@ -1009,16 +1139,36 @@ void mu02_hang_guard_start(void) {
         initialised = true;
     }
     mu02_heartbeat = chVTGetSystemTimeX();
-    chVTSetContinuous(&mu02_hang_vt, TIME_MS2I(500), mu02_hang_check, NULL);
+    PWR->GPREG0    = BOOT_RUNNING;
+    chVTSetContinuous(&mu02_hang_vt, TIME_MS2I(MU02_WWDG_FEED_MS), mu02_hang_check, NULL);
+
+    chSysLock();
+    rccEnableAPB2(RCC_APB2ENR_WWDGEN);
+    WWDG->CFR = WWDG_CFR_WDGTB | WWDG_CFR_W; // slowest clock, feeding allowed at any time
+    WWDG->CR  = MU02_WWDG_RELOAD;
+    dbg_wwdg_arm();
+    chSysUnlock();
 }
 
 void mu02_hang_guard_stop(void) {
     chVTReset(&mu02_hang_vt);
+    chSysLock();
+    // Once enabled, only a peripheral reset really stops the watchdog.
+    rccResetAPB2(RCC_APB2RSTR_WWDGRST);
+    rccDisableAPB2(RCC_APB2ENR_WWDGEN);
+    PWR->GPREG0 = BOOT_ASLEEP;
+    chSysUnlock();
 }
 
-void HardFault_Handler(void) {
-    NVIC_SystemReset();
+void mu02_fault_reset(void) {
+    mu02_reset(BOOT_FAULT);
 }
+
+#ifndef MU02_DEBUG_LOG // has its own, which notes where it happened
+void HardFault_Handler(void) {
+    mu02_fault_reset();
+}
+#endif
 
 #ifdef WIRELESS_ENABLE
 /* In USB mode with the cable pulled, the USB stack suspends the board after 3s and the
@@ -1060,7 +1210,7 @@ static void mu02_usb_retry(void) {
     static uint32_t since   = 0;
     static uint32_t delay   = MU02_USB_RETRY_MIN_MS;
 
-    if (get_transport() != TRANSPORT_USB || !gpio_read_pin(HS_BAT_CABLE_PIN)) {
+    if ((get_transport() != TRANSPORT_USB && !usb_stays_connected()) || !gpio_read_pin(HS_BAT_CABLE_PIN)) {
         waiting = false;
         linked  = false;
         return;
@@ -1102,6 +1252,7 @@ void housekeeping_task_kb(void) {
     mu02_resume_lights();
 #endif
     mu02_housekeeping();
+    dbg_task();
     housekeeping_task_user();
 }
 

@@ -3,6 +3,7 @@
 
 #include "quantum.h"
 #include "wireless.h"
+#include "smsg.h"
 #include "usb_main.h"
 
 #ifndef LPWR_TIMEOUT
@@ -15,6 +16,11 @@
 
 #ifndef LPWR_STOP_DELAY
 #    define LPWR_STOP_DELAY 200
+#endif
+
+// Longest wait for the module to take queued commands before stopping anyway.
+#ifndef LPWR_STOP_FLUSH_TIMEOUT
+#    define LPWR_STOP_FLUSH_TIMEOUT 3000
 #endif
 
 #ifndef LPWR_WAKEUP_DELAY
@@ -189,6 +195,11 @@ bool lpwr_is_allow_stop(void) {
     uint32_t delay = LPWR_STOP_DELAY;
 
     if (lpwr_is_allow_stop_hook() != true) {
+        return false;
+    }
+
+    // Don't stop with a command still queued or the radio switched off for a restart.
+    if ((smsg_is_busy() || wireless_link_is_restarting()) && (sync_timer_elapsed32(lpwr_timestamp_read()) < LPWR_STOP_FLUSH_TIMEOUT)) {
         return false;
     }
 

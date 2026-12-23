@@ -1,4 +1,6 @@
 #include "wls.h"
+#include "usb_main.h"
+#include "keyboards/akko/mu02/dbg/dbg.h"
 
 
 bool hs_modeio_detection(bool update, uint8_t *mode, uint8_t lsat_btdev) {
@@ -171,7 +173,13 @@ extern void mu02_hang_guard_stop(void);
 
 void lpwr_stop_hook_pre(void) {
 
-    mu02_hang_guard_stop();
+    dbg_log("power: stopping now");
+    if (usb_stays_connected()) {
+        // USB is still running then, and its interrupts would end STOP right away.
+        usbStop(&USB_DRIVER);
+        usbDisconnectBus(&USB_DRIVER);
+        usb_power_disconnect();
+    }
 
     gpio_write_pin_low(LED_POWER_EN_PIN);
     gpio_write_pin_low(A9);
@@ -179,9 +187,15 @@ void lpwr_stop_hook_pre(void) {
 
     if (lower_sleep) {
         md_send_devctrl(MD_SND_CMD_DEVCTRL_USB);
-        wait_ms(200);
+        // Actually send it: waiting alone doesn't run the send queue.
+        for (uint8_t i = 0; i < 200; i++) {
+            md_main_task();
+            wait_ms(1);
+        }
         lpwr_set_sleep_wakeupcd(LPWR_WAKEUP_UART);
     }
+
+    mu02_hang_guard_stop();
 }
 
 void lpwr_stop_hook_post(void) {

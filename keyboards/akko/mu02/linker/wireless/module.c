@@ -5,6 +5,8 @@
 #include "module.h"
 #include "smsg.h"
 #include "uart.h"
+#include "uart_isr.h"
+#include "keyboards/akko/mu02/dbg/dbg.h"
 
 #ifndef MD_BAUD_RATE
 #    define MD_BAUD_RATE 115200
@@ -76,6 +78,7 @@ static uint8_t md_rev_payload[MD_SEND_PKT_PAYLOAD_MAX] = {0};
 static uint8_t md_raw_payload[MD_RAW_SIZE]             = {0};
 
 static bool md_bat_valid = false;
+static bool md_link_reconnecting = false;
 // Set when a key report never reached the module (queue full, or dropped after
 // MD_SEND_PKT_RETRY). A lost key-up leaves the key held on the host, which then
 // auto-repeats it, so wireless_task() re-sends the current state when this is set.
@@ -162,6 +165,7 @@ static void md_receive_msg_task(void) {
                     } break;
                     default: {
                         data_count = 0;
+                        dbg_radio_rx_junk(data);
                     } break;
                 }
                 continue;
@@ -209,7 +213,9 @@ static void md_receive_msg_task(void) {
             } break;
         }
 
-        if (md_check_sum(md_rev_payload, data_count)) {
+        bool sum_ok = md_check_sum(md_rev_payload, data_count);
+        dbg_radio_rx(md_rev_payload, data_count, sum_ok);
+        if (sum_ok) {
             md_send_ack();
 
             if (md_receive_process_kb(md_rev_payload, data_count) != true) {
@@ -233,6 +239,20 @@ static void md_receive_msg_task(void) {
                     md_info.indicator = md_rev_payload[1];
                 } break;
                 case MD_REV_CMD_DEVCTRL: {
+                    switch (md_rev_payload[1]) {
+                        case MD_REV_CMD_DEVCTRL_RECONNECT: {
+                            md_link_reconnecting = true;
+                        } break;
+                        case MD_REV_CMD_DEVCTRL_PAIRING:
+                        case MD_REV_CMD_DEVCTRL_CONNECTED:
+                        case MD_REV_CMD_DEVCTRL_DISCONNECTED:
+                        case MD_REV_CMD_DEVCTRL_DONE:
+                        case MD_REV_CMD_DEVCTRL_REJECT: {
+                            md_link_reconnecting = false;
+                        } break;
+                        default:
+                            break;
+                    }
                     switch (md_rev_payload[1]) {
                         case MD_REV_CMD_DEVCTRL_PAIRING: {
                             md_info.state = MD_STATE_PAIRING;
@@ -285,6 +305,7 @@ static void md_send_pkt_task(void) {
         } break;
         case smsg_state_retry: {
             if (++smsg_retry > MD_SEND_PKT_RETRY) {
+                dbg_radio_tx_result(md_pkt_payload, false, smsg_retry);
                 smsg_retry = 0;
                 if ((md_pkt_payload[0] == MD_SND_CMD_SEND_KB) || (md_pkt_payload[0] == MD_SND_CMD_SEND_NKRO)) {
                     md_report_lost = true;
@@ -294,6 +315,7 @@ static void md_send_pkt_task(void) {
             smsg_set_state(smsg_state_free);
         } break;
         case smsg_state_replied: {
+            dbg_radio_tx_result(md_pkt_payload, true, smsg_retry + 1);
             smsg_retry = 0;
             smsg_pop();
             smsg_set_state(smsg_state_free);
@@ -301,6 +323,9 @@ static void md_send_pkt_task(void) {
         case smsg_state_free: {
             uint32_t size = smsg_peek(md_pkt_payload);
             if (size) {
+                if (!smsg_retry) {
+                    dbg_radio_tx(md_pkt_payload, size);
+                }
                 md_send_pkt(md_pkt_payload, size);
                 smsg_timer = sync_timer_read32();
                 smsg_set_state(smsg_state_busy);
@@ -313,7 +338,10 @@ static void md_send_pkt_task(void) {
 
 void md_init(void) {
 
+    md_uart_isr_install();
     uart_init(MD_BAUD_RATE);
+    // Keep the line idle (high) when the radio isn't driving it.
+    palSetLineMode(UART_RX_PIN, PAL_MODE_ALTERNATE(UART_RX_PAL_MODE) | PAL_OUTPUT_SPEED_HIGHEST | PAL_WB32_PUPDR_PULLUP);
     smsg_init();
 
     memset(md_pkt_payload, 0, sizeof(md_pkt_payload));
@@ -321,8 +349,17 @@ void md_init(void) {
 
 void md_main_task(void) {
 
+    md_uart_isr_task();
     md_send_pkt_task();
     md_receive_msg_task();
+}
+
+bool md_link_is_reconnecting(void) {
+    return md_link_reconnecting;
+}
+
+void md_link_forget(void) {
+    md_link_reconnecting = false;
 }
 
 uint8_t *md_getp_state(void) {
